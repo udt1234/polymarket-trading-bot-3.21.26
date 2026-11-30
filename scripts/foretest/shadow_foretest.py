@@ -157,8 +157,8 @@ def refresh_recorder():
             return
         subprocess.run([sys.executable, "-W", "ignore",
                         str(pull),
-                        "--url", "https://tweet-recorder-production.up.railway.app",
-                        "--token", tok], timeout=120, capture_output=True)
+                        "--url", "https://tweet-recorder-production.up.railway.app"],
+                       env={**os.environ, "RECORDER_TOKEN": tok}, timeout=120, capture_output=True)
         print("  recorder refreshed")
     except Exception as e:
         print(f"  recorder refresh skipped: {e}")

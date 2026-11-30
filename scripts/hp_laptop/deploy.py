@@ -66,6 +66,8 @@ Type=oneshot
 EnvironmentFile=/home/openclaw/.polymarket.env
 WorkingDirectory=%s/PolyMarket_Bot
 Nice=10
+MemoryMax=6G
+OOMPolicy=continue
 ExecStart=%s/venv/bin/python %s/run_job.py %s
 """ % (desc, REMOTE, REMOTE, REMOTE, job)
 
