@@ -4,7 +4,6 @@ Secrets are read from local stores and sent over ssh stdin; nothing is printed.
 Run from the Dell:  python scripts/hp_laptop/deploy.py
 """
 import base64
-import os
 import sys
 from pathlib import Path
 
@@ -49,7 +48,6 @@ def env_text():
         'RECORDER_TOKEN=' + env_value(SHARED_ENV, 'RECORDER_TOKEN'),
         'SLACK_BOT_TOKEN=' + env_value(JAXON_BOT_ENV, 'SLACK_BOT_TOKEN'),
         'SLACK_DM_USER=UENMV44H3',
-        'GOOGLE_DWD_SUBJECT=' + os.environ['GOOGLE_DWD_SUBJECT'],
         'PYTHONUTF8=1',
         '',
     ]
@@ -89,7 +87,7 @@ def main():
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     rc, out = ocsudo.run(
         'set -e\ncd %s\n[ -x venv/bin/python ] || python3 -m venv venv\n'
-        'venv/bin/pip install -q pandas pyarrow numpy google-auth google-api-python-client\n' % REMOTE)
+        'venv/bin/pip install -q pandas pyarrow numpy\n' % REMOTE)
     print('venv rc=%s %s' % (rc, out.strip()[-300:]))
     if rc:
         raise SystemExit('venv setup failed')
@@ -117,11 +115,10 @@ def main():
     rc, out = ocsudo.run(
         'set -e\ncd %s/PolyMarket_Bot/_DataMetricPulls\n'
         'test -s pacing_backtest/elon_backfill_2025-09_to_now.parquet\n'
-        'ls canonical/auctions/elonmusk/*.parquet > /dev/null\n'
-        'test -s /home/openclaw/.claude/google-service-account.json\n' % REMOTE)
+        'ls canonical/auctions/elonmusk/*.parquet > /dev/null\n' % REMOTE)
     if rc:
-        raise SystemExit('foretest inputs missing on the HP Laptop: copy the X-API parquet, '
-                         'canonical/auctions/elonmusk and the service-account key (see HANDOFF.md)')
+        raise SystemExit('foretest inputs missing on the HP Laptop: copy the X-API parquet '
+                         'and canonical/auctions/elonmusk (see HANDOFF.md)')
 
 
 if __name__ == '__main__':

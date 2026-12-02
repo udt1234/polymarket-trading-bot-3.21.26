@@ -1,5 +1,12 @@
 # PolyMarket Bot — Handoff
 
+## 🔧 2026-12-01: Elon shadow foretest count fixed (xTracker, fail closed)
+Count source was broken from 2026-07-02 (IFTTT sheet 0, then 404; stale parquet fallback), so every row logged 0. Now xTracker, fails closed, deployed to the HP Laptop. Pre-fix rows are excluded by `score()` (`INVALID_FROM`). Branch `fix/foretest-xtracker-count`, stacked on PR 125. Open items:
+1. **Projection runs ~17% low (owner: Sir decides, vAI builds).** The 08:00 ET timer fires at 41.7% elapsed but `proj = count / 0.5`. The 20:00 ET run (66.7%) is skipped by the 18h dedupe, so every snapshot is the low one. Fix: fire at noon ET (exactly 50%) or divide by the real elapsed fraction. Not changed: model territory, needs Sir's go.
+2. **xTracker freeze blind spot (owner: vAI).** A frozen tracker that still emits zero-count hours passes every check. Cross-check against the IFTTT Supabase feed (`tracker_external_events`). Blocked by: nothing.
+3. **`--pull` removed.** The paid X-API live count is gone; xTracker is the only count source. Re-add only as a cross-check, never as a fallback.
+4. **Sample lost:** 11 auctions (Jul 2 to Dec 1). Promotion gate restarts from the 4 valid June rows.
+
 ## ⚰️ 2026-10-27: Pure-maker momentum scalp: @backtest-auditor FAIL
 
 - Script `_DataMetricPulls/pacing_backtest/pure_maker_momentum_scalp.py` comes from branch `claude/polymarket-momentum-backtest-2IDby` (f1a8d85). It was not built by @backtest-builder. It was run on canonical `api_trades_v2`, and the audit log is `_DataMetricPulls/pacing_backtest/audits/pure_maker_momentum_scalp_2026-10-27.md`.
