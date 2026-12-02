@@ -1,15 +1,15 @@
 """
-SHADOW FORETEST harness — 2-day Elon, mid-auction, calibrated pace model.
+SHADOW FORETEST harness: 2-day Elon, mid-auction, calibrated pace model.
 NO capital, NO orders. Logs model-vs-market at the halfway mark, scores on resolution.
 
 This is the forward (out-of-sample) test of the ONE edge that survived backtesting:
 on 2-DAY Elon markets, at ~50% of the window, the calibrated pace model called the
 winning bracket 77% vs the market's 55% (see noovd_backtest_findings memory).
 
-Live data sources (both already exist in this repo):
-  - tweet count : Twitter/X API, same locked rule as backfill_elon.py
-                  (default reads the local X-API parquet; --pull does a small,
-                  cost-guarded incremental fetch for the open window, ~$0.005/tweet)
+Live data sources:
+  - tweet count : xTracker, the market's resolution source. Posts in [window start,
+                  min(now, halfway)) summed from the tracking's hourly stats. Fails
+                  closed: any error or impossible count exits nonzero, logs nothing.
   - bracket px  : the Railway tweet-recorder 'elon-tweets-48h' stream, pulled via
                   ../polymarket-tweet-recorder/pull_and_merge.py into recordings_pulled/
 
@@ -18,11 +18,10 @@ Model artifact: the dispersion is LEARNED from realized 2-day projection errors
 
 Commands:
   python scripts/foretest/shadow_foretest.py --list          # recorded 2-day markets + window/elapsed
-  python scripts/foretest/shadow_foretest.py --snapshot SLUG  # log one shadow snapshot (dry count)
-  python scripts/foretest/shadow_foretest.py --snapshot SLUG --pull   # + live X-API count (~$1)
+  python scripts/foretest/shadow_foretest.py --snapshot SLUG  # log one shadow snapshot
   python scripts/foretest/shadow_foretest.py --score          # running model-vs-market tally
 """
-import sys, io, os, re, json, argparse, time, urllib.request, urllib.parse, urllib.error
+import sys, io, os, re, json, argparse, time, urllib.request
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 import pandas as pd, numpy as np
 from pathlib import Path
@@ -36,11 +35,10 @@ RECORDER = ROOT/"_DataMetricPulls/recordings_pulled/elon-tweets-48h.parquet"
 FORE = ROOT/"_DataMetricPulls/foretest"; FORE.mkdir(exist_ok=True)
 LOG = FORE/"shadow_log.parquet"
 ET = ZoneInfo("America/New_York")
-ELON_ID = "44196397"
 ENTRY_FRAC = 0.50
-# IFTTT-pushed live tweet sheet (validated 1.00 vs X-API on Jun13-20 overlap; ts are ET)
-SHEET_ID = "185B2fntZVC1UUQtGvXdZ8OrbVQLs4pn6609GJKZ3aXc"
-SA_KEY = os.path.expanduser("~/.claude/google-service-account.json")
+XTRACKER = "https://xtracker.polymarket.com/api"
+# Count source was broken from 2026-07-02 until this fix (logged 0s); never score those rows.
+INVALID_FROM = "2026-07-02"
 MONTHS = {m: i for i, m in enumerate(
     ["january","february","march","april","may","june","july","august",
      "september","october","november","december"], 1)}
@@ -196,71 +194,35 @@ def live_book_prices(slug):
     return out, pd.Timestamp.now(tz="UTC")
 
 
-def pull_live_count(ws, end):
-    """Small cost-guarded X-API fetch of Elon tweets in [ws, end]; returns counted total."""
-    bearer = next(l.split("=", 1)[1].strip() for l in open(ROOT/".env", encoding="utf-8")
-                  if l.startswith("X_BEARER_TOKEN="))
-    start_s = pd.Timestamp(ws).strftime("%Y-%m-%dT%H:%M:%SZ")
-    end_s = pd.Timestamp(end).strftime("%Y-%m-%dT%H:%M:%SZ")
-    rows, token, pages = [], None, 0
-    while True:
-        p = {"query": f"from:{ELON_ID}", "start_time": start_s, "end_time": end_s, "max_results": "500",
-             "tweet.fields": "created_at,referenced_tweets,in_reply_to_user_id"}
-        if token: p["next_token"] = token
-        req = urllib.request.Request("https://api.x.com/2/tweets/search/all?" + urllib.parse.urlencode(p),
-                                     headers={"Authorization": f"Bearer {bearer}"})
-        try:
-            with urllib.request.urlopen(req) as r: body = json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            if e.code == 429: time.sleep(8); continue
-            print("  X-API error", e.code, e.read().decode()[:200]); break
-        rows += body.get("data", []); pages += 1
-        token = body.get("meta", {}).get("next_token")
-        if not token or pages > 12: break
-        time.sleep(1.1)
-    cnt = 0
-    for t in rows:
-        refs = [r["type"] for r in t.get("referenced_tweets", [])]
-        ty = "repost" if "retweeted" in refs else "quote" if "quoted" in refs else "reply" if "replied_to" in refs else "original"
-        self_reply = (ty == "reply" and str(t.get("in_reply_to_user_id")) == ELON_ID)
-        if ty in ("original", "quote", "repost") or self_reply: cnt += 1
-    print(f"  X-API pulled {len(rows)} tweets (~${len(rows)*0.005:.2f}) -> {cnt} counted in window")
+def xt_get(path):
+    req = urllib.request.Request(XTRACKER + path, headers={"User-Agent": "curl/8"})
+    body = json.loads(urllib.request.urlopen(req, timeout=30).read())
+    return body.get("data", body)
+
+
+def xtracker_count(ws, we, end):
+    """Official count of posts in [ws, end) from xTracker's hourly stats for the tracking
+    whose window is exactly [ws, we]. Matched by window, not marketLink (null on the live
+    auction). Raises SystemExit on anything it cannot verify, so nothing gets logged."""
+    ts = lambda x: pd.Timestamp(x).tz_convert("UTC")
+    hits = [t for t in xt_get("/users/elonmusk/trackings?platform=x")
+            if ts(t["startDate"]) == ws and abs(ts(t["endDate"]) - we) <= pd.Timedelta(seconds=1)]
+    if len(hits) != 1:
+        raise SystemExit(f"FAIL CLOSED: {len(hits)} xTracker trackings match window {ws} -> {we}")
+    time.sleep(0.3)
+    st = xt_get(f"/trackings/{hits[0]['id']}?includeStats=true")["stats"]
+    hrs = pd.DataFrame(st["daily"]).assign(t=lambda d: d.date.map(ts))
+    if not hrs.t.diff().dropna().eq(pd.Timedelta(hours=1)).all():
+        raise SystemExit("FAIL CLOSED: xTracker stats are not hourly")
+    if int(hrs["count"].sum()) != int(st["total"]):
+        raise SystemExit(f"FAIL CLOSED: xTracker hourly sum {hrs['count'].sum()} != total {st['total']}")
+    if hrs.t.max() < end.floor("h") - pd.Timedelta(hours=1):
+        raise SystemExit(f"FAIL CLOSED: xTracker stats stale, last hour {hrs.t.max()} vs {end}")
+    cnt = int(hrs[hrs.t < end]["count"].sum())
+    if cnt <= 0:
+        raise SystemExit(f"FAIL CLOSED: xTracker count {cnt} at {end} is impossible mid-auction")
+    print(f"  xTracker {hits[0]['id']}: {cnt} posts in [{ws}, {end}), tracking total {st['total']}")
     return cnt
-
-
-def local_count(ws, t):
-    cts = xapi_counts()
-    return int(((cts >= np.datetime64(pd.Timestamp(ws))) & (cts < np.datetime64(pd.Timestamp(t)))).sum())
-
-
-def sheet_count(ws, t):
-    """Live Elon count from the IFTTT sheet (free). Count rule: keep original/quote/
-    repost/self-reply, drop pure replies to others. Timestamps are ET. -> count in [ws,t)."""
-    from google.oauth2 import service_account
-    from googleapiclient.discovery import build
-    creds = service_account.Credentials.from_service_account_file(
-        SA_KEY, scopes=["https://www.googleapis.com/auth/spreadsheets"], subject=os.environ["GOOGLE_DWD_SUBJECT"])
-    sh = build("sheets", "v4", credentials=creds)
-    v = sh.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="Sheet1!A1:D5000").execute().get("values", [])
-    rows = [r + [""]*(4-len(r)) for r in v]
-    df = pd.DataFrame(rows, columns=["handle", "ts", "text", "url"])
-    e = df[df.handle.str.strip().str.lower() == "@elonmusk"].copy()
-
-    def counts(tx):
-        tx = tx.strip()
-        if tx.startswith("RT @"): return True                       # repost
-        m = re.match(r"^@(\w+)", tx)
-        if m: return m.group(1).lower() == "elonmusk"               # self-reply yes, reply-to-others no
-        return True                                                 # original / quote
-
-    def to_utc(s):
-        try:
-            return pd.Timestamp(datetime.strptime(s.strip(), "%B %d, %Y at %I:%M%p"), tz=ET).tz_convert("UTC")
-        except Exception:
-            return pd.NaT
-    e["utc"] = e.ts.apply(to_utc); e["ok"] = e.text.apply(counts)
-    m = e[e.ok & (e.utc >= pd.Timestamp(ws)) & (e.utc < pd.Timestamp(t))]
-    return int(len(m)), str(e.utc.max())
 
 
 # ---------- commands ----------
@@ -280,7 +242,7 @@ def list_markets():
         print(f"  {slug:42s} {state:4s} | {ws.date()}->{we.date()} | elapsed {elapsed:5.0%} | {nb} brackets")
 
 
-def snapshot(slug, do_pull):
+def snapshot(slug):
     w = pw(slug, pd.Timestamp.now().year)
     if not w: print("window unparseable"); return
     refresh_recorder()                       # freshen token map + recorder book first
@@ -294,17 +256,14 @@ def snapshot(slug, do_pull):
     if not prices: print(f"no prices for {slug}"); return
     brackets = list(prices.keys())
     end = min(now, t)
-    sheet_latest = None
-    if do_pull:
-        cnt = pull_live_count(ws, end); count_src = "xapi-live"
-    else:
-        try:
-            cnt, sheet_latest = sheet_count(ws, end); count_src = "ifttt-sheet"
-        except Exception as ex:
-            cnt = local_count(ws, end); count_src = f"xapi-parquet(sheet failed: {ex})"
-    proj = cnt / ENTRY_FRAC if cnt > 0 else 0.0
+    cnt = xtracker_count(ws, we, end); count_src = "xtracker"
+    if LOG.exists():
+        prev = pd.read_parquet(LOG).query("slug == @slug and count_src == 'xtracker'").count_so_far.max()
+        if cnt < (prev if prev == prev else 0):
+            raise SystemExit(f"FAIL CLOSED: xTracker count {cnt} below last snapshot {prev} for {slug}")
+    proj = cnt / ENTRY_FRAC
     ratios = fit_ratios()
-    probs = model_probs(proj, brackets, ratios) if cnt > 0 else {b: np.nan for b in brackets}
+    probs = model_probs(proj, brackets, ratios)
     tot = sum(prices.values())
     rowlist = []
     for b in brackets:
@@ -321,13 +280,12 @@ def snapshot(slug, do_pull):
     # report
     cur = df[(df.slug == slug) & (df.logged_utc == now.isoformat())].copy()
     print(f"\n{slug} | count={cnt} ({count_src}) proj={proj:.0f} | {len(ratios)} ratios | prices {price_src} @ {snap_t}")
-    if cnt > 0:
-        cur["edge"] = cur.model / cur.price
-        m_arg = cur.loc[cur.model.idxmax(), "bucket"]; k_arg = cur.loc[cur.mkt_impl.idxmax(), "bucket"]
-        print(f"  MODEL argmax: {m_arg}   |   MARKET argmax: {k_arg}   |   {'AGREE' if m_arg==k_arg else 'DISAGREE'}")
-        print(cur[["bucket", "price", "mkt_impl", "model", "edge"]].sort_values("model", ascending=False).head(6).to_string(index=False))
-        bets = cur[(cur.model >= cur.price * 2.0)]
-        print(f"  disagreement bets (model>=2x price): {list(bets.bucket)}")
+    cur["edge"] = cur.model / cur.price
+    m_arg = cur.loc[cur.model.idxmax(), "bucket"]; k_arg = cur.loc[cur.mkt_impl.idxmax(), "bucket"]
+    print(f"  MODEL argmax: {m_arg}   |   MARKET argmax: {k_arg}   |   {'AGREE' if m_arg==k_arg else 'DISAGREE'}")
+    print(cur[["bucket", "price", "mkt_impl", "model", "edge"]].sort_values("model", ascending=False).head(6).to_string(index=False))
+    bets = cur[(cur.model >= cur.price * 2.0)]
+    print(f"  disagreement bets (model>=2x price): {list(bets.bucket)}")
     print(f"  logged -> {LOG}")
 
 
@@ -353,13 +311,13 @@ def auto(lo=0.40, hi=0.70):
         if slug in recent:
             print(f"  skip {slug} (already logged <18h ago)"); continue
         print(f"  snapshotting {slug} (elapsed {el:.0%})")
-        snapshot(slug, do_pull=False); did += 1
+        snapshot(slug); did += 1
     print(f"\nauto done: {did} market(s) snapshotted.")
 
 
 def score():
     if not LOG.exists(): print("no shadow log yet."); return
-    log = pd.read_parquet(LOG)
+    log = pd.read_parquet(LOG).query("logged_utc < @INVALID_FROM or count_src == 'xtracker'")
     a = pd.concat([pd.read_parquet(x) for x in (CANON/"auctions/elonmusk").glob("*.parquet")]).drop_duplicates("auction_slug")
     win = dict(zip(a.auction_slug, a.winning_bucket))
     res = []
@@ -371,7 +329,7 @@ def score():
                         model_pick=m_arg, market_pick=k_arg,
                         model_hit=int(m_arg == wb), market_hit=int(k_arg == wb)))
     if not res:
-        print("snapshots logged but none resolved yet — re-run --score after the markets settle.")
+        print("snapshots logged but none resolved yet; re-run --score after the markets settle.")
         print(f"  pending: {log.slug.nunique()} market(s) logged.")
         return
     r = pd.DataFrame(res)
@@ -386,12 +344,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--snapshot", metavar="SLUG")
-    ap.add_argument("--pull", action="store_true", help="live X-API count (small paid fetch)")
     ap.add_argument("--score", action="store_true")
     ap.add_argument("--auto", action="store_true", help="snapshot all live 2-day markets near halfway")
     a = ap.parse_args()
     if a.list: list_markets()
-    elif a.snapshot: snapshot(a.snapshot, a.pull)
+    elif a.snapshot: snapshot(a.snapshot)
     elif a.score: score()
     elif a.auto: auto()
     else: ap.print_help()
