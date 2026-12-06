@@ -5,7 +5,8 @@ heartbeat arms it, and from then on the exchange cancels ALL of this API
 key's open orders if no heartbeat arrives for ~10s. There is no disarm -
 stopping this daemon means every resting order is cancelled ~10s later.
 That is the intended failure mode: a dead bot must not leave quotes
-resting. Start it only from the live executor, never in paper or tests.
+resting. Start it only from LiveExecutor.execute (first real order), never in
+the constructor, paper or tests.
 
 The switch belongs to the API key, not the process. Orders placed on the
 same derived key by another process (scripts/step2_acceptance.py, a manual

@@ -104,3 +104,19 @@ def test_heartbeat_unhealthy_when_stale():
     assert not d.healthy()
     d.last_ok_ts = 0.0
     assert not d.healthy()
+
+
+def test_live_executor_construction_does_not_arm_heartbeat(monkeypatch):
+    from api.services import executor
+    s = SimpleNamespace(environment="production", paper_mode=False, allow_live_trading=True)
+    monkeypatch.setattr(executor, "get_settings", lambda: s)
+    monkeypatch.setattr(clob, "get_clob_client", lambda: object())
+    monkeypatch.setattr(clob, "verify_wallet_funded", lambda: None)
+    started = []
+    monkeypatch.setattr(heartbeat.heartbeat_daemon, "start", lambda: started.append(1))
+    monkeypatch.setattr(heartbeat.heartbeat_daemon, "healthy", lambda: False)
+    ex = executor.executor_for("active")
+    assert started == []
+    sig = SimpleNamespace(token_id="t", side="BUY", price=0.5, size=1)
+    assert ex.execute(sig)["reason"] == "order heartbeat unhealthy"
+    assert started == [1]
