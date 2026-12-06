@@ -26,6 +26,7 @@ MIN_NOTIONAL = 1.0  # dollars
 GTD_MIN_HORIZON_S = 180  # SDK: expiration must be >= 3 min out
 
 _client = None
+_wallet_funded = False
 
 
 class OrderValidationError(ValueError):
@@ -34,19 +35,53 @@ class OrderValidationError(ValueError):
 
 def get_clob_client():
     """Singleton SecureClient. Credentials are DERIVED from the private key
-    (no separate api key/secret/passphrase needed). Raises when the key is
-    missing - never falls back to an unauthenticated client."""
+    (no separate api key/secret/passphrase needed). Raises when the key or
+    wallet is missing - never falls back to an unauthenticated client.
+
+    The wallet is REQUIRED: with wallet=None the SDK targets the key's
+    default (beacon) deposit wallet, which is not the funded one and which
+    0.21.0 may deploy on first use. The funded wallet is sig type 3."""
     global _client
     if _client is None:
         s = get_settings()
         if not s.polymarket_private_key:
             raise RuntimeError("Missing POLYMARKET_PRIVATE_KEY")
-        from polymarket import SecureClient
+        if not s.polymarket_wallet_address:
+            raise RuntimeError(
+                "Missing POLYMARKET_WALLET_ADDRESS: the SDK default is the unfunded "
+                "beacon wallet and may deploy it")
+        from polymarket import RelayerApiKey, SecureClient
+        api_key = None
+        if s.polymarket_relayer_api_key and s.polymarket_relayer_api_key_address:
+            api_key = RelayerApiKey(key=s.polymarket_relayer_api_key,
+                                    address=s.polymarket_relayer_api_key_address)
         _client = SecureClient.create(
             private_key=s.polymarket_private_key,
-            wallet=s.polymarket_wallet_address or None,
+            wallet=s.polymarket_wallet_address,
+            api_key=api_key,
         )
+        log.info("CLOB client wallet %s...%s type %s",
+                 s.polymarket_wallet_address[:6], s.polymarket_wallet_address[-4:],
+                 getattr(_client, "wallet_type", "?"))
     return _client
+
+
+def verify_wallet_funded() -> None:
+    """Fail closed before live trading when the wallet holds nothing: $0
+    collateral AND no open position is the wrong-wallet symptom. A wallet
+    with all its cash in positions still passes, so exits keep working.
+    Kept out of get_clob_client so cancel_all and the kill switch still work
+    on an empty wallet."""
+    global _wallet_funded
+    if _wallet_funded:
+        return
+    usd = float(get_collateral_balance().get("balance") or 0) / 1e6
+    log.info("CLOB wallet collateral $%.2f", usd)
+    if usd <= 0 and next(get_clob_client().list_positions(
+            status="OPEN", page_size=1).iter_items(), None) is None:
+        raise RuntimeError("wallet has $0 collateral and no open positions: "
+                           "check POLYMARKET_WALLET_ADDRESS")
+    _wallet_funded = True
 
 
 def snap_price(price: float, tick: float = DEFAULT_TICK) -> float:
@@ -156,30 +191,17 @@ def cancel_all() -> dict:
 
 
 def get_open_orders(asset_id: str | None = None) -> list[dict]:
+    """The SDK returns a lazy Paginator whose iteration yields PAGES;
+    iter_items() yields the orders. The retry covers the page fetches."""
     kwargs = {"token_id": asset_id} if asset_id else {}
-    try:
-        resp = _with_backoff(get_clob_client().list_open_orders, **kwargs)
-    except TypeError:
-        resp = _with_backoff(get_clob_client().list_open_orders)
-    items = list(resp or [])
-    return [_dump(o) for o in items]
+    return _with_backoff(lambda: [
+        _dump(o) for o in get_clob_client().list_open_orders(**kwargs).iter_items()])
 
 
 def get_order(order_id: str) -> dict:
     return _dump(_with_backoff(get_clob_client().get_order, order_id=order_id))
 
 
-def get_trades(**kwargs) -> list[dict]:
-    resp = _with_backoff(get_clob_client().list_trades, **kwargs)
-    return [_dump(t) for t in (resp or [])]
-
-
 def get_collateral_balance() -> dict:
     """Wallet collateral balance/allowances at the CLOB (base units)."""
-    client = get_clob_client()
-    try:
-        resp = client.get_balance_allowance(asset_type="COLLATERAL")
-    except Exception:
-        from polymarket.types import AssetType  # enum fallback
-        resp = client.get_balance_allowance(asset_type=AssetType.COLLATERAL)
-    return _dump(resp)
+    return _dump(get_clob_client().get_balance_allowance(asset_type="COLLATERAL"))
