@@ -93,7 +93,7 @@ UNIT_FILES = {
                                               "xv_discover.py", "4G", "xvenue-discover", "50min"),
     "xvenue-discover-hourly.timer": timer("Cross-venue recorder discovery hourly", "*-*-* *:02:00"),
     "xvenue-merge-hourly.service": oneshot("Cross-venue recorder merge + dedupe + retention", "xv_ops.py merge",
-                                           "2G", "xvenue-merge", "55min"),
+                                           "3G", "xvenue-merge", "55min"),
     "xvenue-merge-hourly.timer": timer("Cross-venue recorder merge hourly", "*-*-* *:08:00"),
     "xvenue-check-5min.service": oneshot("Cross-venue recorder outcome check (zero rows, stale, backlog)",
                                          "xv_ops.py check", "512M", "xvenue-check", "5min"),
