@@ -179,8 +179,8 @@ Estimate fair value: for each bracket, its probability of being the winner given
 - Set `post_only = true` on every order. Would-cross -> rejected `INVALID_POST_ONLY_ORDER` (never takes). With FOK/FAK -> `INVALID_POST_ONLY_ORDER_TYPE`. Works only with GTC/GTD.
 - Validate all three CLOB minimums at build time: >=5 shares, >=$1 notional, price on the tick (1c standard; 0.001 neg-risk). `shares = round(notional / price)`. Snap price to tick.
 
-## E4. Heartbeat (CORRECTED 2026-07-06: OPT-IN, currently dormant)
-- The cancel-on-missed-heartbeat only applies once heartbeats are STARTED (old SDK docstring). The unified polymarket-client SDK exposes NO exchange heartbeat method, so the bot does NOT send heartbeats (daemon dormant) - starting then missing them would cancel the whole book. Re-verify at Step 7; original spec below for when it returns.
+## E4. Heartbeat (UPDATED 2026-12-05: ACTIVE in live mode on polymarket-client 0.21.0)
+- 0.21.0 exposes `send_order_heartbeat(heartbeat_id=)`. The first accepted beat arms a server-side cancel-all on the API key, with no disarm. `LiveExecutor.execute` starts the daemon on the first real order, never the constructor, so guard checks stay side-effect free (beat every 2.5s, adopt the server id on `OrderHeartbeatMismatchError`) and refuses new orders when the last accepted beat is older than 6s. Never start it in paper mode or tests. The switch is per API key: run one live engine per key.
 - Send a heartbeat every 2 to 3 seconds (field heartbeat_id, empty on first), in an isolated lightweight thread. No valid heartbeat within 10s (+5s buffer) -> ALL open orders cancelled (5s leaves only a one-miss buffer; 2-3s is safer).
 - MATCHING-ENGINE RESTARTS (verified): during a restart the CLOB returns HTTP 425 (Too Early), then runs POST-ONLY for ~2 minutes (cancels accepted, non-post-only rejected with 503). Announced ~2 days ahead via Discord/Telegram; no fixed public schedule. Handle 425 with exponential-backoff retry and pause new entries. The 2-min post-only window FAVORS us (we are already post-only while takers are locked out).
 

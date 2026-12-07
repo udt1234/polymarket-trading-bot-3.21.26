@@ -1,45 +1,69 @@
-"""Redemption/claim scaffold (BUILD_SPEC Part N). NOT WIRED YET.
+"""Redeem winning positions (BUILD_SPEC Part N) via polymarket-client 0.21.0.
 
-Winning conditional tokens must be redeemed ON-CHAIN to become spendable
-pUSD; that costs Polygon gas (POL). An unpaid win is NOT a loss - always
-reconcile a "failed" redemption against the gas balance first.
+Lists the wallet's REDEEMABLE positions from the SDK and keeps only
+winners (current price >= 0.999, size > 0). Losers are never redeemed:
+that only spends a transaction for $0.
 
-Prereqs before this can run (all Sir-gated):
-  1. BOT wallet funded: pUSD collateral + POL gas reserve (config
-     gas_reserve_pol, default 5 POL).
-  2. POLYGON_RPC_URL set (e.g. an Alchemy/Infura Polygon endpoint).
-  3. `pip install web3`.
+Dry run by default. --execute redeems each winning condition through the
+SDK's gasless relayer path, which needs POLYMARKET_RELAYER_API_KEY and
+POLYMARKET_RELAYER_API_KEY_ADDRESS plus the dual live guard
+(environment=production, paper_mode=false, allow_live_trading=true).
 
-Flow (CTF redeemPositions on 0x4D97DCd97eC945f40cF65F87097ACe5EA0476045):
-  for each CLOSED winning position (settle price 1.0, unredeemed):
-    - conditionId = positions.market_id
-    - collateral = pUSD 0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB
-    - call redeemPositions(collateral, bytes32(0), conditionId, [1, 2])
-    - confirm receipt, mark positions.metadata.redeemed_tx
-Losers (0-dollar) are NEVER redeemed - that only burns gas.
-
-Run --dry-run to list what WOULD be redeemed once prereqs exist.
+    python scripts/redeem_winnings.py            # list only
+    python scripts/redeem_winnings.py --execute  # redeem
 """
+import argparse
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from api.dependencies import get_supabase  # noqa: E402
+from api.config import get_settings  # noqa: E402
+from api.services.clob import get_clob_client  # noqa: E402
+
+
+def winning_conditions(client) -> dict[str, list]:
+    by_cid: dict[str, list] = defaultdict(list)
+    for p in client.list_positions(status="REDEEMABLE").iter_items():
+        if float(p.current_price or 0) >= 0.999 and float(p.current_size or 0) > 0:
+            by_cid[p.condition_id].append(p)
+    return by_cid
 
 
 def main() -> None:
-    sb = get_supabase()
-    rows = (sb.table("positions").select("id,market_id,bracket,size,exit_price,realized_pnl")
-            .eq("status", "closed").gte("exit_price", 0.999).execute().data) or []
-    if not rows:
-        print("no redeemable (winning) closed positions")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--execute", action="store_true", help="redeem (default: dry run)")
+    args = ap.parse_args()
+
+    s = get_settings()
+    if args.execute:
+        if not (s.polymarket_relayer_api_key and s.polymarket_relayer_api_key_address):
+            sys.exit("--execute needs POLYMARKET_RELAYER_API_KEY and _ADDRESS")
+        if not (s.environment == "production" and not s.paper_mode and s.allow_live_trading):
+            sys.exit("--execute refused: dual live guard not satisfied")
+
+    client = get_clob_client()
+    wins = winning_conditions(client)
+    if not wins:
+        print("no winning redeemable positions")
         return
-    print(f"{len(rows)} winning position(s) pending on-chain redemption:")
-    for r in rows:
-        print(f"  - {r['bracket']} ({r['market_id'][:14]}...) realized {r['realized_pnl']}")
-    print("\nDRY RUN ONLY - fund POL gas + set POLYGON_RPC_URL + install web3, "
-          "then implement the redeemPositions call per the module docstring.")
+    total = 0.0
+    for cid, ps in wins.items():
+        value = sum(float(p.current_value or 0) for p in ps)
+        total += value
+        print(f"  {cid[:14]}...  ${value:,.2f}  {ps[0].title} [{ps[0].outcome}]")
+    print(f"{len(wins)} condition(s), ${total:,.2f} redeemable")
+
+    if not args.execute:
+        print("DRY RUN: pass --execute to redeem")
+        return
+    for cid in wins:
+        try:
+            tx = client.redeem_positions(condition_id=cid).wait().transaction_hash
+            print(f"  redeemed {cid[:14]}... tx {tx}")
+        except Exception as e:
+            print(f"  FAILED {cid[:14]}...: {e}")
 
 
 if __name__ == "__main__":

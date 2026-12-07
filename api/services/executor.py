@@ -45,11 +45,19 @@ class LiveExecutor:
                 "LiveExecutor refused: dual live guard not satisfied "
                 f"(environment={s.environment}, paper_mode={s.paper_mode}, "
                 f"allow_live_trading={s.allow_live_trading})")
-        from api.services.clob import get_clob_client
-        get_clob_client()  # raises when credentials are missing
+        from api.services import clob
+        clob.get_clob_client()  # raises when credentials or wallet are missing
+        clob.verify_wallet_funded()  # raises on $0 collateral (wrong wallet)
 
     def execute(self, signal: Signal) -> dict:
         from api.services import clob, order_state
+        from api.services.heartbeat import heartbeat_daemon
+        # armed on the first real order, so building a LiveExecutor (guard
+        # checks, acceptance scripts) never arms the key's cancel-all
+        heartbeat_daemon.start()
+        if not heartbeat_daemon.healthy():
+            # exchange cancels everything ~10s after the last accepted beat
+            return {"status": "rejected", "reason": "order heartbeat unhealthy"}
         resp = clob.place_post_only(signal.token_id, signal.side, signal.price,
                                     signal.size)
         oid = (resp or {}).get("orderID")

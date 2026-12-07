@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     polymarket_private_key: str = ""
     polymarket_wallet_address: str = ""
     polymarket_signer_address: str = ""
+    polymarket_relayer_api_key: str = ""
+    polymarket_relayer_api_key_address: str = ""
 
     # Database
     supabase_url: str = ""
