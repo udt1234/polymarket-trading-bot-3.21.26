@@ -1,0 +1,217 @@
+"""Deploy the cross-venue L2 recorder to the HP (user openclaw) from the Dell. Idempotent.
+Read-only by construction: Kalshi READ key only (asserted), no order code, no order heartbeat."""
+import base64
+import json
+import os
+import re
+import sys
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CC = Path.home() / "OneDrive/Desktop/Claude Code"
+sys.path.insert(0, str(CC / "Misc/hp-linux-laptop/settings-reference/scripts"))
+import ocsudo  # noqa: E402
+
+APP = "/srv/polymarket/xvenue-recorder"
+DM = "/srv/polymarket/PolyMarket_Bot/_DataMetricPulls"
+DATA = DM + "/l2_history/xvenue"
+UNITS = "/home/openclaw/.config/systemd/user"
+ENV = "/home/openclaw/.xvenue.env"
+KEYDIR = "/home/openclaw/.kalshi"
+PEM = KEYDIR + "/xvenue-readonly.pem"
+PY = APP + "/venv/bin/python"
+LOGS = "/srv/polymarket/logs"
+FOLDER_ID = "pm-xvenue-l2"
+DELL_PATH = CC / "Personal/PolyMarket_Bot/_DataMetricPulls/l2_history/xvenue"
+READ_KEY_ID = "30aa072b-a071-4ccd-a827-2b19e2b37c02"
+FILES = ["xv_common.py", "xv_discover.py", "xv_recorder.py", "xv_ops.py", "match_v2.py"]
+PKGS = "pyarrow duckdb websockets cryptography orjson numpy scipy scikit-learn"
+INSTANCES = ["kalshi", "poly0", "poly1", "poly2", "poly3"]
+RETAIN_GB = os.environ.get("XV_RETAIN_GB", "60")
+
+ENVS = (f"EnvironmentFile=/home/openclaw/.polymarket.env\nEnvironmentFile={ENV}\n"
+        f"Environment=XV_APP={APP} XV_DATA={DATA} PYTHONUNBUFFERED=1\nWorkingDirectory={APP}/code\nUMask=0027\n")
+
+
+def oneshot(desc, cmd, mem, log, timeout):
+    return f"""[Unit]
+Description={desc}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+{ENVS}ExecStart={PY} {APP}/code/{cmd}
+Nice=10
+MemoryMax={mem}
+OOMPolicy=continue
+TimeoutStartSec={timeout}
+StandardOutput=append:{LOGS}/{log}.log
+StandardError=append:{LOGS}/{log}.log
+"""
+
+
+def timer(desc, cal):
+    return f"""[Unit]
+Description={desc}
+
+[Timer]
+OnCalendar={cal}
+Persistent=true
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+RECORDER = f"""[Unit]
+Description=Cross-venue L2 recorder %i (Kalshi + Polymarket public books and trades, read-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+{ENVS}ExecStart={PY} {APP}/code/xv_recorder.py %i
+Restart=always
+RestartSec=20
+Nice=5
+MemoryMax=1G
+OOMPolicy=continue
+TimeoutStopSec=90
+StandardOutput=append:{LOGS}/xvenue-recorder-%i.log
+StandardError=append:{LOGS}/xvenue-recorder-%i.log
+
+[Install]
+WantedBy=default.target
+"""
+
+UNIT_FILES = {
+    "xvenue-recorder@.service": RECORDER,
+    "xvenue-discover-hourly.service": oneshot("Cross-venue recorder discovery (pairs, universe, metadata)",
+                                              "xv_discover.py", "4G", "xvenue-discover", "50min"),
+    "xvenue-discover-hourly.timer": timer("Cross-venue recorder discovery hourly", "*-*-* *:02:00"),
+    "xvenue-merge-hourly.service": oneshot("Cross-venue recorder merge + dedupe + retention", "xv_ops.py merge",
+                                           "2G", "xvenue-merge", "55min"),
+    "xvenue-merge-hourly.timer": timer("Cross-venue recorder merge hourly", "*-*-* *:08:00"),
+    "xvenue-check-5min.service": oneshot("Cross-venue recorder outcome check (zero rows, stale, backlog)",
+                                         "xv_ops.py check", "512M", "xvenue-check", "5min"),
+    "xvenue-check-5min.timer": timer("Cross-venue recorder outcome check every 5 minutes", "*:0/5"),
+}
+
+
+def env_value(path, key):
+    for line in open(path, encoding="utf-8", errors="ignore"):
+        if line.startswith(key + "="):
+            return line.split("=", 1)[1].strip().strip('"').strip("'")
+    raise SystemExit(f"{key} missing in {path}")
+
+
+def put(path, data, mode):
+    b64 = base64.b64encode(data.encode()).decode()
+    return f"printf %s '{b64}' | base64 -d > '{path}.tmp' && chmod {mode} '{path}.tmp' && mv '{path}.tmp' '{path}'\n"
+
+
+def run(script, as_openclaw=True):
+    rc, out = ocsudo.run(script, as_openclaw=as_openclaw)
+    print(out.strip())
+    if rc:
+        raise SystemExit(f"remote step failed rc={rc}")
+
+
+def dell_api(path, payload=None):
+    cfg = open(os.path.expandvars(r"%LOCALAPPDATA%\Syncthing\config.xml"), encoding="utf-8").read()
+    key = re.search(r"<apikey>([^<]+)</apikey>", cfg).group(1)
+    req = urllib.request.Request(f"http://127.0.0.1:8384{path}", headers={"X-API-Key": key, "Content-Type": "application/json"},
+                                 data=json.dumps(payload).encode() if payload is not None else None,
+                                 method="POST" if payload is not None else "GET")
+    with urllib.request.urlopen(req, timeout=20) as r:
+        body = r.read()
+        return json.loads(body) if body else None
+
+
+def read_key():
+    shared = os.path.expanduser("~/.credentials/shared.env")
+    kid, kpath = env_value(shared, "KALSHI_API_KEY_ID"), os.path.expanduser(env_value(shared, "KALSHI_PRIVATE_KEY_PATH"))
+    if kid != READ_KEY_ID or kid == env_value(shared, "KALSHI_TRADE_API_KEY_ID"):
+        raise SystemExit("KALSHI_API_KEY_ID is not the read-only key: refusing to deploy")
+    if Path(kpath).resolve() == Path(os.path.expanduser(env_value(shared, "KALSHI_TRADE_PRIVATE_KEY_PATH"))).resolve():
+        raise SystemExit("KALSHI_PRIVATE_KEY_PATH is the trade key: refusing to deploy")
+    env = (f"KALSHI_API_KEY_ID={kid}\nKALSHI_PRIVATE_KEY_PATH={PEM}\nXV_RETAIN_GB={RETAIN_GB}\n"
+           + "".join(f"{k}={env_value(shared, k)}\n" for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")))
+    return env, Path(kpath).read_text(encoding="utf-8")
+
+
+def hp(env, pem):
+    files = "".join(put(f"{APP}/code/{f}", (HERE / f).read_text(encoding="utf-8"), "640") for f in FILES)
+    units = "".join(put(f"{UNITS}/{n}", body, "644") for n, body in UNIT_FILES.items())
+    inst = " ".join(f"xvenue-recorder@{i}.service" for i in INSTANCES)
+    run(f"""set -e
+mkdir -p {APP}/code {APP}/state {APP}/stage {APP}/work {DATA}/.stfolder {UNITS} {LOGS}
+install -d -m 700 {KEYDIR}
+{files}{units}{put(PEM, pem, '600')}{put(ENV, env, '600')}{put(DATA + '/.stignore', '*.tmp' + chr(10) + '.*.corrupt' + chr(10), '640')}{put(DATA + '/.gitignore', '*' + chr(10), '640')}
+[ -x {PY} ] || python3 -m venv {APP}/venv
+{PY} -m pip install -q --disable-pip-version-check {PKGS}
+{PY} -c "import pyarrow, duckdb, websockets, cryptography, orjson, sklearn; print('venv ok', pyarrow.__version__, duckdb.__version__, websockets.__version__)"
+setfacl -m u:udt123:x /srv/polymarket /srv/polymarket/PolyMarket_Bot {DM} {DM}/l2_history
+setfacl -R -m u:udt123:rX {DATA}
+setfacl -R -d -m u:udt123:rX {DATA}
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+systemctl --user daemon-reload
+systemctl --user start xvenue-discover-hourly.service
+tail -3 {LOGS}/xvenue-discover.log
+systemctl --user enable {inst} xvenue-discover-hourly.timer xvenue-merge-hourly.timer xvenue-check-5min.timer
+systemctl --user restart {inst}
+systemctl --user start xvenue-discover-hourly.timer xvenue-merge-hourly.timer xvenue-check-5min.timer
+sleep 20
+systemctl --user is-active {inst} xvenue-discover-hourly.timer xvenue-merge-hourly.timer xvenue-check-5min.timer
+""")
+
+
+def syncthing():
+    dell_id = dell_api("/rest/system/status")["myID"]
+    run(f"""python3 - <<'EOF'
+import json, re, urllib.request
+key = re.search(r"<apikey>([^<]+)</apikey>", open("/home/udt123/.local/state/syncthing/config.xml").read()).group(1)
+def api(path, payload=None, method="GET"):
+    req = urllib.request.Request("http://127.0.0.1:8384" + path, method=method, headers={{"X-API-Key": key, "Content-Type": "application/json"}},
+                                 data=json.dumps(payload).encode() if payload is not None else None)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        b = r.read(); return json.loads(b) if b else None
+me = api("/rest/system/status")["myID"]
+if "{FOLDER_ID}" in [f["id"] for f in api("/rest/config/folders")]:
+    print("hp folder exists")
+else:
+    api("/rest/config/folders", {{"id": "{FOLDER_ID}", "label": "Cross-venue L2 (Kalshi + Polymarket)", "path": "{DATA}",
+        "type": "sendonly", "devices": [{{"deviceID": me}}, {{"deviceID": "{dell_id}"}}], "rescanIntervalS": 3600,
+        "fsWatcherEnabled": True}}, "POST")
+    print("hp folder added")
+api("/rest/db/scan?folder={FOLDER_ID}", method="POST")
+EOF
+""", as_openclaw=False)
+    folders = dell_api("/rest/config/folders")
+    if FOLDER_ID in [f["id"] for f in folders]:
+        print("dell folder exists")
+        return
+    for f in folders:
+        p = Path(f["path"]).resolve()
+        if p == DELL_PATH or p in DELL_PATH.parents or DELL_PATH in p.parents:
+            raise SystemExit(f"Dell Syncthing folder {f['id']} overlaps {DELL_PATH}")
+    hp_id = [d["deviceID"] for d in next(f for f in folders if f["id"] == "pm-recordings")["devices"] if d["deviceID"] != dell_id][0]
+    DELL_PATH.mkdir(parents=True, exist_ok=True)
+    dell_api("/rest/config/folders", {"id": FOLDER_ID, "label": "Cross-venue L2 (Kalshi + Polymarket)", "path": str(DELL_PATH),
+                                      "type": "receiveonly", "devices": [{"deviceID": dell_id}, {"deviceID": hp_id}],
+                                      "rescanIntervalS": 3600, "fsWatcherEnabled": True})
+    print("dell folder added", DELL_PATH)
+
+
+def main():
+    env, pem = read_key()
+    if "--sync-only" not in sys.argv:
+        hp(env, pem)
+    syncthing()
+
+
+if __name__ == "__main__":
+    main()

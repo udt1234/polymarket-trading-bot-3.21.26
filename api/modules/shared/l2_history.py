@@ -41,6 +41,47 @@ def read_l2(tokens=None, since_ms=None, until_ms=None, event_types=None, series=
     where = ' AND '.join(w) or 'TRUE'
     return duckdb.connect().execute(f"SELECT {cols} FROM read_parquet({arr}) WHERE {where}").df()
 
+XV = DM / 'l2_history' / 'xvenue'
+XV_KEY = {'kalshi': 'ticker', 'polymarket': 'asset_id'}
+
+def _xv_files(venue, since_ms, until_ms, categories):
+    import datetime as dt
+    day = lambda ms: dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).strftime('%Y%m%d')
+    lo = day(since_ms) if since_ms is not None else '00000000'
+    hi = day(until_ms) if until_ms is not None else '99999999'
+    return [str(f).replace('\\', '/') for f in sorted((XV / venue).glob('*/*/*.parquet'))
+            if lo <= f.parent.name <= hi and (not categories or f.parent.parent.name in categories)]
+
+def read_xvenue(venue, since_ms=None, until_ms=None, markets=None, event_types=None, categories=None, cols='*'):
+    """Cross-venue recorder (HP `xvenue-recorder@*`, 2026-12-07 -> now), Kalshi + Polymarket books and
+    trades for every market in a matched series. venue 'kalshi' (key `ticker`) or 'polymarket' (key
+    `asset_id`). Files: xvenue/{venue}/{category}/{YYYYMMDD}/{HH}.parquet, filtered on recv_ms.
+    Kalshi: orderbook_snapshot (data=book JSON) then orderbook_delta (price, size=delta) per ticker in
+    seq order; trade (price=yes price, size=count, side=taker_side). Polymarket: YES token only (the NO
+    book is an exact mirror: price 1-p, same size, side flipped): book (data=bids/asks), price_change
+    (size = new absolute level size), last_trade_price, tick_size_change. Order by recv_ms, rx_seq."""
+    files = _xv_files(venue, since_ms, until_ms, categories)
+    if not files:
+        return None
+    w = []
+    if markets: w.append(f"{XV_KEY[venue]} IN (" + ','.join("'" + str(m) + "'" for m in markets) + ")")
+    if since_ms is not None: w.append(f"recv_ms >= {int(since_ms)}")
+    if until_ms is not None: w.append(f"recv_ms < {int(until_ms)}")
+    if event_types: w.append("event_type IN (" + ','.join("'" + e + "'" for e in event_types) + ")")
+    arr = '[' + ','.join("'" + f + "'" for f in files) + ']'
+    return duckdb.connect().execute(f"SELECT {cols} FROM read_parquet({arr}, union_by_name=true) WHERE "
+                                    f"{' AND '.join(w) or 'TRUE'} ORDER BY {XV_KEY[venue]}, recv_ms, rx_seq").df()
+
+def xvenue_meta(venue, day=None):
+    """Market metadata captured at record time (fees, rules, tick, start time, outcome names). Map
+    outcomes across venues by NAME (Kalshi yes_sub_title vs Polymarket group_item_title/outcomes),
+    never by ticker order. One row per market per change (meta_hash); day='YYYYMMDD' or all days."""
+    files = sorted((XV / '_meta' / venue).glob(f"{day or '*'}.parquet"))
+    if not files:
+        return None
+    arr = '[' + ','.join("'" + str(f).replace('\\', '/') + "'" for f in files) + ']'
+    return duckdb.connect().execute(f"SELECT * FROM read_parquet({arr}, union_by_name=true)").df()
+
 def coverage(source='both'):
     """{source: {files, rows, min_ts, max_ts}} so we always know what the repository holds."""
     out = {}
