@@ -47,9 +47,8 @@ def norm(s):
 def same_team(league, pname, kname):
     if league in PRO:
         return PRO[league].get(norm(pname)) == kname
-    p = norm(pname).split()
-    k = norm(kname).split()
-    return len(p) >= len(k) and p[:len(k)] == k
+    p = norm(pname) + " "
+    return next((k for k in KN[league] if p.startswith(k + " ")), None) == norm(kname)
 
 
 def match_score(league, pname, kname):
@@ -67,7 +66,8 @@ def parse_dt(s):
 
 pm = pd.read_parquet(RAW / "poly_moneyline_markets.parquet")
 km = pd.read_parquet(RAW / "kalshi_markets.parquet")
-rx = re.compile(r"-(\d{2})([A-Z]{3})(\d{2})")
+KN = {lg: sorted({norm(n) for n in km[km.series == s].yes_sub_title}, key=len, reverse=True) for lg, s in SERIES.items() if lg not in PRO}
+rx =re.compile(r"-(\d{2})([A-Z]{3})(\d{2})")
 km["kdate"] = km.event_ticker.map(lambda t: dt.date(2000 + int(rx.search(t).group(1)), MON[rx.search(t).group(2)], int(rx.search(t).group(3))))
 kev = {}
 for et, g in km.groupby("event_ticker"):

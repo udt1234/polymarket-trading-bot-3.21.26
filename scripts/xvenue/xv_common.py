@@ -1,6 +1,6 @@
-import json, gzip, time, urllib.request, urllib.error, threading
+import os, json, gzip, time, urllib.request, urllib.error, threading
 from pathlib import Path
-RAW = Path(r"C:\Users\darwi\OneDrive\Desktop\Claude Code\Personal\PolyMarket_Bot\_DataMetricPulls\canonical\_raw_imports\xvenue_sports")
+RAW = Path(os.environ.get("XV_SPORTS_RAW") or Path(__file__).resolve().parents[2] / "_DataMetricPulls" / "canonical" / "_raw_imports" / "xvenue_sports")
 RAW.mkdir(parents=True, exist_ok=True)
 KALSHI ="https://api.elections.kalshi.com/trade-api/v2"
 GAMMA = "https://gamma-api.polymarket.com"
