@@ -103,6 +103,7 @@ Read-only Kalshi + Polymarket books and trades for every market in a matched ser
 - Units (user openclaw): `xvenue-recorder@{kalshi,poly0..3}`, `xvenue-discover-hourly.timer`, `xvenue-merge-hourly.timer`, `xvenue-check-5min.timer`
 - Data: `_DataMetricPulls/l2_history/xvenue/{kalshi,polymarket}/{category}/{YYYYMMDD}/{HH}.parquet`, metadata in `_meta/`, daily pairs in `_pairs/`; Syncthing `pm-xvenue-l2` HP to Dell
 - Read: `l2_history.read_xvenue()` and `l2_history.xvenue_meta()`; details in `DATA_LAYER.md`
+- Drive archive (2026-12-07): `xvenue-offload.timer` 09:40/15:40/21:40 UTC uploads finished days to Shared Drive "PM xvenue L2 archive" with md5 verify and a day manifest; prune deletes only offloaded days (emergency prune alerts); `check` alerts on 36 h offload lag
 
 ## Frontend (9 Pages)
 Dashboard | Modules | Portfolio | Trades | Backtest | Analytics | Notes | Logs | Settings

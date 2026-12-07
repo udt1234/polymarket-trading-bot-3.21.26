@@ -5,8 +5,15 @@
   check       outcome alert (Slack AND Telegram, delivered= logged): zero rows per instance, stale status,
               merge backlog, stale discovery, low disk, quarantined chunks. Streak + re-alert + recovery.
   test-alert  send one test message through both channels.
-  stats [YYYYMMDD] [--post]   per venue/category coverage for a day."""
+  stats [YYYYMMDD] [--post]   per venue/category coverage for a day.
+  offload [YYYYMMDD]  copy finished days to the Shared Drive XV_DRIVE_ID (Drive-only SA XV_DRIVE_SA, cannot delete):
+              md5 per file, skip same name + md5, else upload a new copy (append-only: an older copy with a stale md5
+              stays, the manifest names the current file id), verify Drive md5 + size, then write the day manifest
+              DATA/_ops/offload/{day}.json (also on Drive). A named day uploads even if unfinished (manifest
+              complete=false). Fails closed: Drive ping or any list error raises and alerts."""
 import datetime as dt
+import hashlib
+import json
 import os
 import shutil
 import sys
@@ -27,6 +34,12 @@ RETAIN_GB = float(os.environ.get("XV_RETAIN_GB", "0"))
 MIN_FREE_GB = float(os.environ.get("XV_MIN_FREE_GB", "15"))
 REALERT_MS = 2 * 3600 * 1000
 QDIR = STAGE / "_quarantine"
+DRIVE_ID = os.environ.get("XV_DRIVE_ID", "")
+DRIVE_SA = os.environ.get("XV_DRIVE_SA", "")
+OFFLOAD = DATA / "_ops" / "offload"
+LAG_H = float(os.environ.get("XV_OFFLOAD_LAG_H", "36"))
+FOLDER = "application/vnd.google-apps.folder"
+CHUNK = 32 * 1024 * 1024
 
 
 def q(p):
@@ -98,22 +111,195 @@ def du(p):
     return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
 
 
+def local_days():
+    return sorted({d.name for v in VENUES for d in (DATA / v).glob("*/*") if d.is_dir() and d.name.isdigit()})
+
+
+def day_files(day):
+    fs = [p for v in VENUES for p in (DATA / v).glob(f"*/{day}/*") if p.is_file() and not p.name.endswith(".tmp")]
+    fs += [p for p in [DATA / "_pairs" / f"{day}.json", DATA / "_ops" / f"stats_{day}.json"]
+           + [DATA / "_meta" / v / f"{day}.parquet" for v in VENUES] if p.is_file()]
+    return sorted(fs)
+
+
+def rel(p):
+    return p.relative_to(DATA).as_posix()
+
+
+def finished(day):
+    m = read_json(STATE / "merge.json", {})
+    return (day < dt.datetime.now(UTC).strftime("%Y%m%d") and not any(STAGE.glob(f"*/*/{day}/*"))
+            and m.get("ok_ms", 0) / 1000 > hour_end(day, "23") + 300)
+
+
+def in_sync(day, exact):
+    m = read_json(OFFLOAD / f"{day}.json", {})
+    files = m.get("files") or {}
+    if not m.get("complete"):
+        return False
+    for p in day_files(day):
+        f, st = files.get(rel(p)), p.stat()
+        if not f or f["size"] != st.st_size or (exact and f.get("mtime_ns") != st.st_mtime_ns):
+            return False
+    return True
+
+
+def drop_day(d):
+    for v in VENUES:
+        for p in (DATA / v).glob(f"*/{d}"):
+            shutil.rmtree(p)
+        (DATA / "_meta" / v / f"{d}.parquet").unlink(missing_ok=True)
+
+
 def prune():
-    days = sorted({d.name for v in VENUES for d in (DATA / v).glob("*/*") if d.is_dir() and d.name.isdigit()})
     today = dt.datetime.now(UTC).strftime("%Y%m%d")
+    days = [d for d in local_days() if d < today]
     pruned = []
-    while len(days) > 1 and days[0] < today:
+    for d in [d for d in days if in_sync(d, exact=False)]:
         free = shutil.disk_usage(DATA).free / 1e9
         if not ((RETAIN_GB and du(DATA) / 1e9 > RETAIN_GB) or free < MIN_FREE_GB):
             break
-        d = days.pop(0)
-        for v in VENUES:
-            for p in (DATA / v).glob(f"*/{d}"):
-                shutil.rmtree(p)
-            (DATA / "_meta" / v / f"{d}.parquet").unlink(missing_ok=True)
+        drop_day(d)
         pruned.append(d)
-        log(f"retention pruned {d} (free {free:.1f} GB)")
+        log(f"retention pruned {d} (offloaded, free {free:.1f} GB)")
+    for d in [d for d in days if d not in pruned]:
+        free = shutil.disk_usage(DATA).free / 1e9
+        if free >= MIN_FREE_GB:
+            break
+        alert(f"xvenue recorder EMERGENCY PRUNE (HP): disk free {free:.1f} GB < {MIN_FREE_GB} GB and no offloaded "
+              f"day left to delete. Deleted {d} WITHOUT a verified Drive copy: day {d} is LOST. Fix the Drive offload.")
+        drop_day(d)
+        pruned.append(d)
+        log(f"EMERGENCY pruned {d} without offload (free {free:.1f} GB)")
     return pruned
+
+
+class DrivePingError(RuntimeError):
+    pass
+
+
+class Drive:
+    def __init__(self):
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+        if not DRIVE_ID or not DRIVE_SA:
+            raise DrivePingError("XV_DRIVE_ID or XV_DRIVE_SA not set")
+        c = service_account.Credentials.from_service_account_file(DRIVE_SA, scopes=["https://www.googleapis.com/auth/drive"])
+        self.s = build("drive", "v3", credentials=c, cache_discovery=False)
+        self.folders, self.listing = {"": DRIVE_ID}, {}
+
+    def ping(self):
+        try:
+            return self.s.drives().get(driveId=DRIVE_ID, fields="id,name").execute(num_retries=5)["name"]
+        except Exception as e:
+            raise DrivePingError(f"drives.get failed: {e!r}") from e
+
+    def children(self, path):
+        if path not in self.listing:
+            out, tok = [], None
+            while True:
+                r = self.s.files().list(q=f"'{self.folder(path)}' in parents and trashed=false", corpora="drive",
+                                        driveId=DRIVE_ID, includeItemsFromAllDrives=True, supportsAllDrives=True,
+                                        pageSize=1000, pageToken=tok,
+                                        fields="nextPageToken, files(id,name,mimeType,md5Checksum,size,createdTime)"
+                                        ).execute(num_retries=5)
+                out += r["files"]
+                tok = r.get("nextPageToken")
+                if not tok:
+                    break
+            self.listing[path] = {}
+            for f in sorted(out, key=lambda f: f["createdTime"], reverse=True):
+                self.listing[path].setdefault(f["name"], []).append(f)
+        return self.listing[path]
+
+    def folder(self, path):
+        if path not in self.folders:
+            parent, name = path.rsplit("/", 1) if "/" in path else ("", path)
+            hits = [f for f in self.children(parent).get(name, []) if f["mimeType"] == FOLDER]
+            if hits:
+                self.folders[path] = hits[-1]["id"]
+            else:
+                body = {"name": name, "mimeType": FOLDER, "parents": [self.folder(parent)]}
+                self.folders[path] = self.s.files().create(body=body, fields="id", supportsAllDrives=True).execute(num_retries=5)["id"]
+                self.listing[path] = {}
+        return self.folders[path]
+
+    def put(self, path, drive_rel):
+        from googleapiclient.http import MediaFileUpload
+        parent, name = ("xvenue/" + drive_rel).rsplit("/", 1)
+        h = hashlib.md5()
+        with open(path, "rb") as f:
+            for b in iter(lambda: f.read(8 << 20), b""):
+                h.update(b)
+        md5, size = h.hexdigest(), path.stat().st_size
+        have = [f for f in self.children(parent).get(name, []) if f["mimeType"] != FOLDER]
+        same = [f for f in have if f.get("md5Checksum") == md5 and int(f.get("size", -1)) == size]
+        if same:
+            return {"md5": md5, "size": size, "drive_file_id": same[0]["id"]}, "skip"
+        media = MediaFileUpload(str(path), mimetype="application/octet-stream", chunksize=CHUNK, resumable=True)
+        req = self.s.files().create(body={"name": name, "parents": [self.folder(parent)]}, media_body=media,
+                                    fields="id", supportsAllDrives=True)
+        resp = None
+        while resp is None:
+            _, resp = req.next_chunk(num_retries=8)
+        g = self.s.files().get(fileId=resp["id"], fields="id,name,mimeType,md5Checksum,size,createdTime,trashed",
+                               supportsAllDrives=True).execute(num_retries=5)
+        if g.get("trashed") or g.get("md5Checksum") != md5 or int(g.get("size", -1)) != size:
+            raise RuntimeError(f"Drive verify failed for {drive_rel}: drive md5 {g.get('md5Checksum')} size {g.get('size')} "
+                               f"trashed {g.get('trashed')}, local md5 {md5} size {size}")
+        self.children(parent)[name] = [g] + have
+        return {"md5": md5, "size": size, "drive_file_id": g["id"]}, "recreate" if have else "create"
+
+
+def offload_day(drv, day):
+    t0, complete = time.time(), finished(day)
+    files, counts, up = {}, {"skip": 0, "create": 0, "recreate": 0}, 0
+    for p in day_files(day):
+        st = p.stat()
+        rec, act = drv.put(p, rel(p))
+        if p.stat().st_mtime_ns != st.st_mtime_ns:
+            raise RuntimeError(f"{rel(p)} changed during upload; next run retries")
+        files[rel(p)] = dict(rec, mtime_ns=st.st_mtime_ns)
+        counts[act] += 1
+        up += 0 if act == "skip" else rec["size"]
+    if not files:
+        raise RuntimeError(f"no local files for {day}")
+    man = {"day": day, "complete": complete, "written_ms": now_ms(), "drive_id": DRIVE_ID, "counts": counts,
+           "uploaded_bytes": up, "secs": round(time.time() - t0, 1), "files": files}
+    out = OFFLOAD / f"{day}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(json.dumps(man, indent=1), encoding="utf-8")
+    drv.put(tmp, f"_ops/offload/{day}.json")
+    os.replace(tmp, out)
+    log(f"offload {day}: {len(files)} files verified, {counts}, {up / 1e9:.2f} GB up in {man['secs']}s, complete={complete}")
+    return {"day": day, "files": len(files), "complete": complete, **counts, "gb_up": round(up / 1e9, 3), "secs": man["secs"]}
+
+
+def offload(day=None):
+    import fcntl
+    lock = open(STATE / "offload.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("offload already running")
+        return
+    t0, st = time.time(), read_json(STATE / "offload.json", {})
+    try:
+        drv = Drive()
+        name = drv.ping()
+        days = [day] if day else [d for d in local_days() if finished(d) and not in_sync(d, exact=True)]
+        done = [offload_day(drv, d) for d in days]
+        st.update(ok_ms=now_ms(), drive=name, secs=round(time.time() - t0, 1), last=done)
+        write_json(STATE / "offload.json", st)
+        write_json(DATA / "_ops" / "offload.json", st)
+        log(f"offload ok: {len(done)} day(s) {[d['day'] for d in done]} in {st['secs']}s")
+    except Exception as e:
+        st.update(error_ms=now_ms(), error=repr(e)[:500])
+        write_json(STATE / "offload.json", st)
+        kind = "Drive ping FAILED, nothing uploaded" if isinstance(e, DrivePingError) else "offload run FAILED"
+        alert(f"xvenue recorder {kind} (HP): {e!r}"[:1500])
+        raise
 
 
 def check():
@@ -141,6 +327,10 @@ def check():
     free = shutil.disk_usage(DATA).free / 1e9
     if free < MIN_FREE_GB:
         probs["disk"] = f"disk free {free:.1f} GB < {MIN_FREE_GB} GB"
+    lag = [d for d in local_days() if time.time() > hour_end(d, "23") + LAG_H * 3600
+           and not read_json(OFFLOAD / f"{d}.json", {}).get("complete")]
+    if lag:
+        probs["offload:lag"] = f"Drive offload lag: {lag} ended {LAG_H:.0f}+ h ago with no complete manifest"
     qn = len(list(QDIR.glob("*"))) if QDIR.exists() else 0
     if qn > st.get("qn", 0):
         alert(f"xvenue recorder (HP): {qn - st.get('qn', 0)} corrupt chunk(s) quarantined in {QDIR}")
@@ -205,5 +395,7 @@ if __name__ == "__main__":
     elif cmd == "stats":
         args = [a for a in sys.argv[2:] if not a.startswith("--")]
         stats(args[0] if args else None, "--post" in sys.argv)
+    elif cmd == "offload":
+        offload(sys.argv[2] if len(sys.argv) > 2 else None)
     else:
         raise SystemExit(f"unknown command {cmd}")

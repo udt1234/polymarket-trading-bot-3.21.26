@@ -26,9 +26,11 @@ FOLDER_ID = "pm-xvenue-l2"
 DELL_PATH = CC / "Personal/PolyMarket_Bot/_DataMetricPulls/l2_history/xvenue"
 READ_KEY_ID = "30aa072b-a071-4ccd-a827-2b19e2b37c02"
 FILES = ["xv_common.py", "xv_discover.py", "xv_recorder.py", "xv_ops.py", "match_v2.py"]
-PKGS = "pyarrow duckdb websockets cryptography orjson numpy scipy scikit-learn"
+PKGS = "pyarrow duckdb websockets cryptography orjson numpy scipy scikit-learn google-auth google-api-python-client"
 INSTANCES = ["kalshi", "poly0", "poly1", "poly2", "poly3"]
 RETAIN_GB = os.environ.get("XV_RETAIN_GB", "60")
+DRIVE_ID = "0AKNFhtsCTTZMUk9PVA"
+DRIVE_SA = "/home/openclaw/.config/xvenue/drive-sa.json"
 
 ENVS = (f"EnvironmentFile=/home/openclaw/.polymarket.env\nEnvironmentFile={ENV}\n"
         f"Environment=XV_APP={APP} XV_DATA={DATA} PYTHONUNBUFFERED=1\nWorkingDirectory={APP}/code\nUMask=0027\n")
@@ -98,6 +100,9 @@ UNIT_FILES = {
     "xvenue-check-5min.service": oneshot("Cross-venue recorder outcome check (zero rows, stale, backlog)",
                                          "xv_ops.py check", "512M", "xvenue-check", "5min"),
     "xvenue-check-5min.timer": timer("Cross-venue recorder outcome check every 5 minutes", "*:0/5"),
+    "xvenue-offload.service": oneshot("Cross-venue recorder Drive offload (md5 verify, day manifest)", "xv_ops.py offload",
+                                      "1G", "xvenue-offload", "5h"),
+    "xvenue-offload.timer": timer("Cross-venue recorder Drive offload 09:40/15:40/21:40 UTC", "*-*-* 09/6:40:00 UTC"),
 }
 
 
@@ -138,34 +143,35 @@ def read_key():
         raise SystemExit("KALSHI_API_KEY_ID is not the read-only key: refusing to deploy")
     if Path(kpath).resolve() == Path(os.path.expanduser(env_value(shared, "KALSHI_TRADE_PRIVATE_KEY_PATH"))).resolve():
         raise SystemExit("KALSHI_PRIVATE_KEY_PATH is the trade key: refusing to deploy")
-    env = (f"KALSHI_API_KEY_ID={kid}\nKALSHI_PRIVATE_KEY_PATH={PEM}\nXV_RETAIN_GB={RETAIN_GB}\n"
+    env = (f"KALSHI_API_KEY_ID={kid}\nKALSHI_PRIVATE_KEY_PATH={PEM}\nXV_RETAIN_GB={RETAIN_GB}\nXV_DRIVE_ID={DRIVE_ID}\nXV_DRIVE_SA={DRIVE_SA}\n"
            + "".join(f"{k}={env_value(shared, k)}\n" for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")))
     return env, Path(kpath).read_text(encoding="utf-8")
 
 
-def hp(env, pem):
+def hp(env, pem, restart):
     files = "".join(put(f"{APP}/code/{f}", (HERE / f).read_text(encoding="utf-8"), "640") for f in FILES)
     units = "".join(put(f"{UNITS}/{n}", body, "644") for n, body in UNIT_FILES.items())
     inst = " ".join(f"xvenue-recorder@{i}.service" for i in INSTANCES)
+    timers = "xvenue-discover-hourly.timer xvenue-merge-hourly.timer xvenue-check-5min.timer xvenue-offload.timer"
+    kick = (f"systemctl --user start xvenue-discover-hourly.service\ntail -3 {LOGS}/xvenue-discover.log\n"
+            f"systemctl --user restart {inst}\n") if restart else ""
     run(f"""set -e
 mkdir -p {APP}/code {APP}/state {APP}/stage {APP}/work {DATA}/.stfolder {UNITS} {LOGS}
 install -d -m 700 {KEYDIR}
+[ -s {DRIVE_SA} ] || {{ echo "Drive SA key missing at {DRIVE_SA}"; exit 1; }}
 {files}{units}{put(PEM, pem, '600')}{put(ENV, env, '600')}{put(DATA + '/.stignore', '*.tmp' + chr(10) + '.*.corrupt' + chr(10), '640')}{put(DATA + '/.gitignore', '*' + chr(10), '640')}
 [ -x {PY} ] || python3 -m venv {APP}/venv
 {PY} -m pip install -q --disable-pip-version-check {PKGS}
-{PY} -c "import pyarrow, duckdb, websockets, cryptography, orjson, sklearn; print('venv ok', pyarrow.__version__, duckdb.__version__, websockets.__version__)"
+{PY} -c "import pyarrow, duckdb, websockets, cryptography, orjson, sklearn, googleapiclient, google.oauth2; print('venv ok', pyarrow.__version__, duckdb.__version__, websockets.__version__)"
 setfacl -m u:udt123:x /srv/polymarket /srv/polymarket/PolyMarket_Bot {DM} {DM}/l2_history
 setfacl -R -m u:udt123:rX {DATA}
 setfacl -R -d -m u:udt123:rX {DATA}
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 systemctl --user daemon-reload
-systemctl --user start xvenue-discover-hourly.service
-tail -3 {LOGS}/xvenue-discover.log
-systemctl --user enable {inst} xvenue-discover-hourly.timer xvenue-merge-hourly.timer xvenue-check-5min.timer
-systemctl --user restart {inst}
-systemctl --user start xvenue-discover-hourly.timer xvenue-merge-hourly.timer xvenue-check-5min.timer
+{kick}systemctl --user enable {inst} {timers}
+systemctl --user start {timers}
 sleep 20
-systemctl --user is-active {inst} xvenue-discover-hourly.timer xvenue-merge-hourly.timer xvenue-check-5min.timer
+systemctl --user is-active {inst} {timers}
 """)
 
 
@@ -210,7 +216,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     env, pem = read_key()
     if "--sync-only" not in sys.argv:
-        hp(env, pem)
+        hp(env, pem, "--no-restart" not in sys.argv)
     syncthing()
 
 

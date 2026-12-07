@@ -77,7 +77,10 @@ Recorded on the HP by `infra/xvenue-recorder/` (read-only, Kalshi READ key). Sup
 - Kalshi rows: `orderbook_snapshot` (data = book JSON), then `orderbook_delta` (price, size = delta) in seq order per ticker; `trade` (price = yes price, size = count, side = taker side).
 - Polymarket rows: YES token only. The NO book is an exact mirror (price 1-p, same size, side flipped). `book`, `price_change` (size = new absolute level size), `last_trade_price`, `tick_size_change`.
 - Order within a market by `recv_ms, rx_seq`. Map outcomes across venues by NAME via `_meta`, never by ticker order (matcher order is wrong ~14%).
-- Volume: about 16 GB/day merged. HP retention cap `XV_RETAIN_GB=60` (about 4 days) plus 15 GB min free; the Dell copy follows HP deletes.
+- Volume: about 10 to 16 GB/day merged. HP retention cap `XV_RETAIN_GB=60` (about 4 days) plus 15 GB min free; the Dell copy follows HP deletes.
+- Archive: Shared Drive "PM xvenue L2 archive" (`0AKNFhtsCTTZMUk9PVA`), same relpaths under `xvenue/`. `xv_ops.py offload` (timer 09:40/15:40/21:40 UTC) uploads each finished day (past UTC day, hour 23 merged, nothing staged), md5 + size verified against Drive, then writes `_ops/offload/{day}.json` (`{relpath: md5, size, mtime_ns, drive_file_id}`, also on Drive). Append-only: a changed file gets a new same-name copy and the manifest names the current `drive_file_id`; when a folder holds two same-name files, use the manifest id or the newest `createdTime`.
+- Prune deletes only days whose complete manifest still matches local sizes, oldest first. Below 15 GB free with no offloaded day left it deletes the oldest day anyway and alerts that the day is LOST. `check` alerts when a finished day has no complete manifest 36 h after it ended; a failed ping or run alerts at once.
+- Restore on the Dell: `scripts/xvenue/fetch_archive.py` into `l2_history/xvenue_archive/`; `read_xvenue()` and `xvenue_meta()` read both folders, live copy wins per relpath.
 
 ### Canonical QA Sheet
 - [PolyMarket Canonical Data: Source Inventory](https://docs.google.com/spreadsheets/d/1bXBnXz4a1Nn44ZLORNo2cNqZx6pnqER3rcoTUZMC1Q8/edit): sample tabs for posts/auctions/prices both handles, plus the legacy source inventory

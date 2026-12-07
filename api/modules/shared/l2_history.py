@@ -42,14 +42,23 @@ def read_l2(tokens=None, since_ms=None, until_ms=None, event_types=None, series=
     return duckdb.connect().execute(f"SELECT {cols} FROM read_parquet({arr}) WHERE {where}").df()
 
 XV = DM / 'l2_history' / 'xvenue'
+XV_ARCHIVE = DM / 'l2_history' / 'xvenue_archive'
 XV_KEY = {'kalshi': 'ticker', 'polymarket': 'asset_id'}
+
+def _xv_glob(sub, pattern):
+    """Live Syncthing copy plus days restored from Drive (scripts/xvenue/fetch_archive.py); live wins per relpath."""
+    seen = {}
+    for root in (XV_ARCHIVE, XV):
+        for f in (root / sub).glob(pattern):
+            seen[f.relative_to(root).as_posix()] = f
+    return [seen[k] for k in sorted(seen)]
 
 def _xv_files(venue, since_ms, until_ms, categories):
     import datetime as dt
     day = lambda ms: dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).strftime('%Y%m%d')
     lo = day(since_ms) if since_ms is not None else '00000000'
     hi = day(until_ms) if until_ms is not None else '99999999'
-    return [str(f).replace('\\', '/') for f in sorted((XV / venue).glob('*/*/*.parquet'))
+    return [str(f).replace('\\', '/') for f in _xv_glob(venue, '*/*/*.parquet')
             if lo <= f.parent.name <= hi and (not categories or f.parent.parent.name in categories)]
 
 def read_xvenue(venue, since_ms=None, until_ms=None, markets=None, event_types=None, categories=None, cols='*'):
@@ -76,7 +85,7 @@ def xvenue_meta(venue, day=None):
     """Market metadata captured at record time (fees, rules, tick, start time, outcome names). Map
     outcomes across venues by NAME (Kalshi yes_sub_title vs Polymarket group_item_title/outcomes),
     never by ticker order. One row per market per change (meta_hash); day='YYYYMMDD' or all days."""
-    files = sorted((XV / '_meta' / venue).glob(f"{day or '*'}.parquet"))
+    files = _xv_glob(f'_meta/{venue}', f"{day or '*'}.parquet")
     if not files:
         return None
     arr = '[' + ','.join("'" + str(f).replace('\\', '/') + "'" for f in files) + ']'
