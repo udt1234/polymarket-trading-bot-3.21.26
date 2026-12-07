@@ -207,6 +207,7 @@ EOF
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     env, pem = read_key()
     if "--sync-only" not in sys.argv:
         hp(env, pem)

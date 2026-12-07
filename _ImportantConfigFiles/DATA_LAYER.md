@@ -71,5 +71,13 @@ elon_may = pd.read_parquet(CANON/"prices/elonmusk/2026-05.parquet")
 
 **Order matters: anything that touches `_raw_imports/` must be followed by `04_build_prices.py`.** `prices` is derived; leaving it stale is what produced the 2026-07 winner-coverage bug.
 
+## Cross-Venue L2 (`l2_history/xvenue/`, 2026-12-07)
+Recorded on the HP by `infra/xvenue-recorder/` (read-only, Kalshi READ key). Superset of every market in a matched Kalshi series and every Polymarket event in a matched series.
+- Layout: `{kalshi|polymarket}/{category}/{YYYYMMDD}/{HH}.parquet` (UTC hour of `recv_ms`), one `_manifest.json` per day dir, `_meta/{venue}/{day}.parquet` (fees, rules, tick, start time, outcome names; one row per change), `_pairs/{day}.json` (matcher output), `_ops/` (universe, merge, stats, alerts).
+- Kalshi rows: `orderbook_snapshot` (data = book JSON), then `orderbook_delta` (price, size = delta) in seq order per ticker; `trade` (price = yes price, size = count, side = taker side).
+- Polymarket rows: YES token only. The NO book is an exact mirror (price 1-p, same size, side flipped). `book`, `price_change` (size = new absolute level size), `last_trade_price`, `tick_size_change`.
+- Order within a market by `recv_ms, rx_seq`. Map outcomes across venues by NAME via `_meta`, never by ticker order (matcher order is wrong ~14%).
+- Volume: about 16 GB/day merged. HP retention cap `XV_RETAIN_GB=60` (about 4 days) plus 15 GB min free; the Dell copy follows HP deletes.
+
 ### Canonical QA Sheet
 - [PolyMarket Canonical Data: Source Inventory](https://docs.google.com/spreadsheets/d/1bXBnXz4a1Nn44ZLORNo2cNqZx6pnqER3rcoTUZMC1Q8/edit): sample tabs for posts/auctions/prices both handles, plus the legacy source inventory
