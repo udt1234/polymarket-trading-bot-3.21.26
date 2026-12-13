@@ -10,18 +10,28 @@
               md5 per file, skip same name + md5, else upload a new copy (append-only: an older copy with a stale md5
               stays, the manifest names the current file id), verify Drive md5 + size, then write the day manifest
               DATA/_ops/offload/{day}.json (also on Drive). A named day uploads even if unfinished (manifest
-              complete=false). Fails closed: Drive ping or any list error raises and alerts."""
+              complete=false). Fails closed: Drive ping or any list error raises and alerts.
+  check also watches each watchlist group per venue (fresh data within a limit set by tier and market count; before
+              alerting it probes the venue's last trade on the group's busiest markets, so a quiet group is not a fault),
+              plus the gaps and copybot daemons. A problem that persists 4+ min writes state/incident.json and starts
+              xvenue-autofix.service.
+  problems    print current problems.   probe [group]   watch rows (with venue trade probes for one group).
+  snooze <watch key> <hours>   mute one watch key, max 12 h."""
+import collections
 import datetime as dt
 import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 
 import pyarrow.parquet as pq
 
-from xv_common import APP, DATA, STAGE, STATE, UNIVERSE, VENUES, alert, log, now_ms, read_json, write_json
+from xv_common import (APP, DATA, KREST, STAGE, STATE, UNIVERSE, VENUES, alert, get_json, log, now_ms, read_json,
+                       write_json)
+from xv_watch import DATA_API
 
 UTC = dt.timezone.utc
 KEY = {"kalshi": "event_type, ticker, ts_ms, clock, side, price, size, trade_id",
@@ -302,9 +312,61 @@ def offload(day=None):
         raise
 
 
-def check():
-    st = read_json(STATE / "check.json", {})
-    now = now_ms()
+def limit_min(tier, n):
+    return (30 if tier == 1 else 120) if n >= 20 else 180 if n >= 3 else 720
+
+
+def watch_rows(now):
+    w = read_json(UNIVERSE, {}).get("watch") or {}
+    seen, start = {}, {}
+    for inst in INSTANCES:
+        s = read_json(STATE / f"status_{inst}.json") or {}
+        v = "kalshi" if inst == "kalshi" else "polymarket"
+        start[v] = max(start.get(v, 0), s.get("start_ms") or 0)
+        for k, t in (s.get("watch") or {}).items():
+            seen[k] = max(seen.get(k, 0), t)
+    ids = collections.defaultdict(list)
+    for v, m in (("kalshi", w.get("wk") or {}), ("polymarket", w.get("wp") or {})):
+        for i, g in m.items():
+            ids[f"{g}|{v}"].append(i)
+    fp = STATE / "watch_first.json"
+    first = {k: t for k, t in read_json(fp, {}).items() if k in ids}
+    for k in ids:
+        first.setdefault(k, now)
+    write_json(fp, first)
+    out = []
+    for k, lst in sorted(ids.items()):
+        g, v = k.split("|")
+        tier = ((w.get("groups") or {}).get(g) or {}).get("tier", 2)
+        last = max(seen.get(k, 0), start.get(v, 0), first[k])
+        out.append({"key": f"watch:{g}:{v}:stale", "g": g, "v": v, "tier": tier, "n": len(lst), "last": last,
+                    "seen": seen.get(k), "age_min": round((now - last) / 60000, 1), "limit_min": limit_min(tier, len(lst)),
+                    "sample": lst[:5]})
+    return out
+
+
+def last_trade_ms(v, i):
+    if v == "kalshi":
+        t = ((get_json(f"{KREST}/markets/trades?ticker={i}&limit=1", tries=2).get("trades") or [{}])[0]
+             .get("created_time"))
+        return dt.datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp() * 1000 if t else 0
+    d = get_json(f"{DATA_API}/trades?condition_id={i}&limit=1", tries=2)
+    d = d.get("data") if isinstance(d, dict) else d
+    return float((d or [{}])[0].get("timestamp") or 0) * 1000
+
+
+def probe(r):
+    res = []
+    for i in r["sample"]:
+        try:
+            res.append(last_trade_ms(r["v"], i))
+        except Exception as e:
+            log(f"probe {r['v']} {i} failed {type(e).__name__}")
+            res.append(None)
+    return res
+
+
+def problems(now, st):
     probs = {}
     for inst in INSTANCES:
         s = read_json(STATE / f"status_{inst}.json")
@@ -331,21 +393,55 @@ def check():
            and not read_json(OFFLOAD / f"{d}.json", {}).get("complete")]
     if lag:
         probs["offload:lag"] = f"Drive offload lag: {lag} ended {LAG_H:.0f}+ h ago with no complete manifest"
+    snooze = {k: t for k, t in read_json(STATE / "snooze.json", {}).items() if t > now}
+    for r in watch_rows(now):
+        k = r["key"]
+        if k in snooze or r["age_min"] < r["limit_min"]:
+            continue
+        msg = f"watch {r['g']} ({r['v']}, {r['n']} markets): no data for {r['age_min']:.0f} min"
+        if k in (st.get("keys") or ()):
+            probs[k] = msg
+            continue
+        ok = [x for x in probe(r) if x is not None]
+        if not ok:
+            probs[k] = msg + "; venue trade probes all failed"
+        elif max(ok) > r["last"] + 180_000:
+            probs[k] = msg + f"; venue traded {(now - max(ok)) / 60000:.0f} min ago"
+        else:
+            log(f"{k}: quiet, no venue trade since last data")
+    for name in ("gaps", "copybot"):
+        if now - (read_json(STATE / f"{name}.json", {}).get("ts_ms") or 0) > 300_000:
+            probs[f"{name}:down"] = f"{name} daemon: no status for 5+ min"
+    return probs
+
+
+def check():
+    st = read_json(STATE / "check.json", {})
+    now = now_ms()
+    probs = problems(now, st)
     qn = len(list(QDIR.glob("*"))) if QDIR.exists() else 0
     if qn > st.get("qn", 0):
         alert(f"xvenue recorder (HP): {qn - st.get('qn', 0)} corrupt chunk(s) quarantined in {QDIR}")
     st["qn"] = qn
     keys = sorted(probs)
     if probs:
+        since = st.get("since") or now
         if (not st.get("active") or keys != st.get("keys") or not st.get("delivered_any")
                 or now - st.get("alert_ms", 0) > REALERT_MS):
-            dlv = alert("xvenue recorder PROBLEM (HP):\n" + "\n".join(probs[k] for k in keys))
+            t = dt.datetime.fromtimestamp(since / 1000, UTC).strftime("%Y-%m-%d %H:%M UTC")
+            dlv = alert(f"xvenue recorder PROBLEM (HP), since {t}:\n" + "\n".join(probs[k] for k in keys))
             st.update(alert_ms=now, delivered_any=any(dlv.values()))
-        st.update(active=True, keys=keys, since=st.get("since") or now)
+        st.update(active=True, keys=keys, since=since)
         log("check problems: " + "; ".join(probs[k] for k in keys))
+        if now - since >= 240_000:
+            write_json(STATE / "incident.json", {"since": since, "keys": keys, "lines": [probs[k] for k in keys]})
+            r = subprocess.run(["systemctl", "--user", "start", "--no-block", "xvenue-autofix.service"],
+                               capture_output=True, text=True)
+            if r.returncode:
+                log(f"autofix start failed rc={r.returncode} {r.stderr[:200]}")
     else:
         if st.get("active"):
-            alert("xvenue recorder RECOVERED (HP): all instances writing again")
+            alert("xvenue recorder RECOVERED (HP): all checks clear")
         st = {"qn": qn, "active": False}
         log("check ok")
     write_json(STATE / "check.json", st)
@@ -397,5 +493,22 @@ if __name__ == "__main__":
         stats(args[0] if args else None, "--post" in sys.argv)
     elif cmd == "offload":
         offload(sys.argv[2] if len(sys.argv) > 2 else None)
+    elif cmd == "problems":
+        print(json.dumps(problems(now_ms(), read_json(STATE / "check.json", {})), indent=1))
+    elif cmd == "probe":
+        g = sys.argv[2] if len(sys.argv) > 2 else None
+        for r in watch_rows(now_ms()):
+            if not g or r["g"] == g:
+                if g:
+                    r["venue_trade_min_ago"] = [x if x is None else round((now_ms() - x) / 60000, 1) for x in probe(r)]
+                print(json.dumps(r))
+    elif cmd == "snooze":
+        k, h = sys.argv[2], float(sys.argv[3])
+        if not k.startswith("watch:") or not 0 < h <= 12:
+            raise SystemExit("snooze: watch keys only, 0 < hours <= 12")
+        sn = read_json(STATE / "snooze.json", {})
+        sn[k] = now_ms() + int(h * 3600_000)
+        write_json(STATE / "snooze.json", sn)
+        print(f"snoozed {k} for {h} h")
     else:
         raise SystemExit(f"unknown command {cmd}")

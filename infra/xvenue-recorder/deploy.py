@@ -25,12 +25,15 @@ LOGS = "/srv/polymarket/logs"
 FOLDER_ID = "pm-xvenue-l2"
 DELL_PATH = CC / "Personal/PolyMarket_Bot/_DataMetricPulls/l2_history/xvenue"
 READ_KEY_ID = "30aa072b-a071-4ccd-a827-2b19e2b37c02"
-FILES = ["xv_common.py", "xv_discover.py", "xv_recorder.py", "xv_ops.py", "match_v2.py"]
+FILES = ["xv_common.py", "xv_discover.py", "xv_recorder.py", "xv_ops.py", "match_v2.py", "xv_watch.py", "xv_gaps.py",
+         "xv_copybot.py", "xv_autofix.py"]
 PKGS = "pyarrow duckdb websockets cryptography orjson numpy scipy scikit-learn google-auth google-api-python-client"
 INSTANCES = ["kalshi", "poly0", "poly1", "poly2", "poly3"]
+DAEMONS = ["xvenue-gaps.service", "xvenue-copybot.service"]
 RETAIN_GB = os.environ.get("XV_RETAIN_GB", "60")
 DRIVE_ID = "0AKNFhtsCTTZMUk9PVA"
 DRIVE_SA = "/home/openclaw/.config/xvenue/drive-sa.json"
+CLAUDE_TOKEN = "/home/openclaw/.config/xvenue/claude-oauth-token"
 
 ENVS = (f"EnvironmentFile=/home/openclaw/.polymarket.env\nEnvironmentFile={ENV}\n"
         f"Environment=XV_APP={APP} XV_DATA={DATA} PYTHONUNBUFFERED=1\nWorkingDirectory={APP}/code\nUMask=0027\n")
@@ -89,8 +92,42 @@ StandardError=append:{LOGS}/xvenue-recorder-%i.log
 WantedBy=default.target
 """
 
+
+
+def daemon(desc, cmd, log):
+    return f"""[Unit]
+Description={desc}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+{ENVS}ExecStart={PY} {APP}/code/{cmd}
+Restart=always
+RestartSec=30
+Nice=5
+MemoryMax=512M
+OOMPolicy=continue
+StandardOutput=append:{LOGS}/{log}.log
+StandardError=append:{LOGS}/{log}.log
+
+[Install]
+WantedBy=default.target
+"""
+
+
 UNIT_FILES = {
     "xvenue-recorder@.service": RECORDER,
+    "xvenue-gaps.service": daemon("Cross-venue Tier 1 price-gap scanner (read-only pings, no orders)", "xv_gaps.py",
+                                  "xvenue-gaps"),
+    "xvenue-copybot.service": daemon("Copybot wallet fill + book recorder (read-only)", "xv_copybot.py", "xvenue-copybot"),
+    "xvenue-autofix.service": oneshot("xvenue guarded auto-fix agent (restarts + diagnosis, no code edits)",
+                                      "xv_autofix.py", "2G", "xvenue-autofix", "45min"),
+    "xvenue-autofix-drill.service": oneshot("xvenue auto-fix guard canary drill", "xv_autofix.py --drill", "2G",
+                                            "xvenue-autofix", "30min"),
+    "xvenue-autofix-auth.service": oneshot("xvenue auto-fix Claude login check (pings only on failure)",
+                                           "xv_autofix.py --authcheck", "1G", "xvenue-autofix", "10min"),
+    "xvenue-autofix-auth.timer": timer("xvenue auto-fix Claude login check daily 13:15 UTC", "*-*-* 13:15:00 UTC"),
     "xvenue-discover-hourly.service": oneshot("Cross-venue recorder discovery (pairs, universe, metadata)",
                                               "xv_discover.py", "4G", "xvenue-discover", "50min"),
     "xvenue-discover-hourly.timer": timer("Cross-venue recorder discovery hourly", "*-*-* *:02:00"),
@@ -151,8 +188,9 @@ def read_key():
 def hp(env, pem, restart):
     files = "".join(put(f"{APP}/code/{f}", (HERE / f).read_text(encoding="utf-8"), "640") for f in FILES)
     units = "".join(put(f"{UNITS}/{n}", body, "644") for n, body in UNIT_FILES.items())
-    inst = " ".join(f"xvenue-recorder@{i}.service" for i in INSTANCES)
-    timers = "xvenue-discover-hourly.timer xvenue-merge-hourly.timer xvenue-check-5min.timer xvenue-offload.timer"
+    inst = " ".join([f"xvenue-recorder@{i}.service" for i in INSTANCES] + DAEMONS)
+    timers = ("xvenue-discover-hourly.timer xvenue-merge-hourly.timer xvenue-check-5min.timer xvenue-offload.timer "
+              "xvenue-autofix-auth.timer")
     kick = (f"systemctl --user start xvenue-discover-hourly.service\ntail -3 {LOGS}/xvenue-discover.log\n"
             f"systemctl --user restart {inst}\n") if restart else ""
     run(f"""set -e
@@ -169,7 +207,7 @@ setfacl -R -d -m u:udt123:rX {DATA}
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 systemctl --user daemon-reload
 {kick}systemctl --user enable {inst} {timers}
-systemctl --user start {timers}
+systemctl --user start {inst} {timers}
 sleep 20
 systemctl --user is-active {inst} {timers}
 """)
@@ -212,8 +250,19 @@ EOF
     print("dell folder added", DELL_PATH)
 
 
+def claude_token():
+    import getpass
+    tok = getpass.getpass("Paste the value printed by `claude setup-token` (hidden): ").strip()
+    if not re.fullmatch(r"sk-ant-oat[\w-]{20,}", tok):
+        raise SystemExit("not a claude setup-token value; nothing written")
+    run("mkdir -p /home/openclaw/.config/xvenue && chmod 700 /home/openclaw/.config/xvenue\n" + put(CLAUDE_TOKEN, tok + "\n", "600")
+        + f"export XDG_RUNTIME_DIR=/run/user/$(id -u)\nsystemctl --user start xvenue-autofix-drill.service\ncat {APP}/state/drill.json\n")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if "--claude-token" in sys.argv:
+        return claude_token()
     env, pem = read_key()
     if "--sync-only" not in sys.argv:
         hp(env, pem, "--no-restart" not in sys.argv)

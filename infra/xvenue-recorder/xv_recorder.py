@@ -42,7 +42,7 @@ SCHEMA = pa.schema([("recv_ms", I64), ("rx_seq", I64), ("ts_ms", I64), ("event_t
 POP = {"event_type", "asset_id", "market", "timestamp", "hash"}
 S = {"inst": INST, "start_ms": now_ms(), "ts_ms": None, "last_rows_ms": None, "rows_total": 0, "rows_by_cat": {},
      "reconnects": 0, "gaps": 0, "ctl_errors": 0, "nonjson": 0, "dropped": 0, "mirror": 0, "flush_errors": 0, "subscribed": 0,
-     "conns": {}}
+     "conns": {}, "watch": {}}
 buf = collections.defaultdict(list)
 RX = itertools.count()
 
@@ -50,6 +50,7 @@ RX = itertools.count()
 class U:
     mtime = 0
     k, p, pm, ps = {}, {}, {}, {}
+    wk, wp = {}, {}
 
 
 def load_universe():
@@ -61,6 +62,9 @@ def load_universe():
     if not u:
         return False
     U.k, U.p, U.pm, U.mtime = u["kalshi"], u["poly"], u["pmkt"], m
+    w = u.get("watch") or {}
+    U.wk = {t: f"{g}|kalshi" for t, g in (w.get("wk") or {}).items()}
+    U.wp = {c: f"{g}|polymarket" for c, g in (w.get("wp") or {}).items()}
     ps = collections.defaultdict(list)
     for t in U.p:
         ps[zlib.crc32(t.encode()) % SHARDS].append(t)
@@ -234,6 +238,9 @@ async def kalshi_session(c, cid):
                         S["dropped"] += 1
                     continue
                 st["data"] = time.time()
+                w = U.wk.get(tk)
+                if w:
+                    S["watch"][w] = recv
                 if ty == "orderbook_delta":
                     put(cat, recv, (recv, inum(m.get("ts_ms")), ty, tk, m.get("side"), fnum(m.get("price_dollars")),
                                     fnum(m.get("delta_fp")), seq, inum(m.get("clock")), None, None, cid))
@@ -300,6 +307,9 @@ async def poly_session(c, shard):
                             put(cat, recv, (recv, ts, et, a, mk, p.get("side"), fnum(p.get("price")), fnum(p.get("size")),
                                             fnum(p.get("best_bid")), fnum(p.get("best_ask")), None, None, shard))
                         st["data"] = time.time()
+                        w = U.wp.get(mk)
+                        if w:
+                            S["watch"][w] = recv
                         continue
                     a = x.get("asset_id")
                     cat = U.p.get(a) or U.pm.get(mk)
@@ -314,6 +324,9 @@ async def poly_session(c, shard):
                                     fnum(x.get("best_bid")), fnum(x.get("best_ask")),
                                     x.get("hash") or x.get("transaction_hash"), dumps(rest) if rest else None, shard))
                     st["data"] = time.time()
+                    w = U.wp.get(mk)
+                    if w:
+                        S["watch"][w] = recv
         finally:
             task.cancel()
             task2.cancel()
