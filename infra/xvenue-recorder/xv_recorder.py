@@ -90,9 +90,10 @@ def put(cat, recv, row):
     buf[(cat, recv // 3_600_000)].append((row[0], next(RX)) + row[1:])
 
 
-def write_batch(batch):
-    per = collections.Counter()
-    for (cat, hr), rows in batch.items():
+def write_batch(batch, per):
+    for key in list(batch):
+        cat, hr = key
+        rows = batch[key]
         t = dt.datetime.fromtimestamp(hr * 3600, dt.timezone.utc)
         d = STAGE / VENUE / cat / t.strftime("%Y%m%d") / t.strftime("%H")
         d.mkdir(parents=True, exist_ok=True)
@@ -102,23 +103,27 @@ def write_batch(batch):
         tmp = p.with_name(p.name + ".tmp")
         pq.write_table(tbl, tmp, compression="zstd", compression_level=3)
         os.replace(tmp, p)
+        del batch[key]
         per[cat] += len(rows)
-    return per
 
 
 async def flush(loop, ex):
     global buf
     batch, buf = buf, collections.defaultdict(list)
     if batch:
+        per = collections.Counter()
         try:
-            per = await loop.run_in_executor(ex, write_batch, batch)
+            await loop.run_in_executor(ex, write_batch, batch, per)
+        except Exception as e:
+            S["flush_errors"] += 1
+            log(f"flush error {type(e).__name__}: {str(e)[:200]}; requeued {sum(map(len, batch.values()))} rows")
+            for k, rows in batch.items():
+                buf[k][:0] = rows
+        if per:
             S["rows_total"] += sum(per.values())
             for k, v in per.items():
                 S["rows_by_cat"][k] = S["rows_by_cat"].get(k, 0) + v
             S["last_rows_ms"] = now_ms()
-        except Exception as e:
-            S["flush_errors"] += 1
-            log(f"flush error {type(e).__name__}: {str(e)[:200]}")
     S["ts_ms"] = now_ms()
     S["subscribed"] = sum(c.get("subs", 0) for c in S["conns"].values())
     write_json(STATE / f"status_{INST}.json", S)

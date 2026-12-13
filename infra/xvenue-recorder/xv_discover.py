@@ -167,7 +167,7 @@ def write_meta(venue, day, rows, key):
     cols = list(new[0])
     t = pa.table({c: [r[c] for r in new] for c in cols})
     if old is not None:
-        t = pa.concat_tables([old, t.select(old.column_names).cast(old.schema)])
+        t = pa.concat_tables([old, t.select(old.column_names)], promote_options="permissive")
     tmp = path.with_name(path.name + ".tmp")
     pq.write_table(t, tmp, compression="zstd")
     os.replace(tmp, path)
