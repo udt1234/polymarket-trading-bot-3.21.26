@@ -11,8 +11,9 @@ Status: STATE/gaps.json, ts_ms = last successful cycle (xv_ops check alerts when
 import json
 import math
 import time
+from datetime import datetime, timezone
 
-from xv_common import DATA, KREST, STATE, UNIVERSE, alert, get_json, log, now_ms, post, read_json, write_json
+from xv_common import DATA, KREST, PLAIN, STATE, UNIVERSE, alert, get_json, log, now_ms, post, read_json, write_json
 
 CLOB = "https://clob.polymarket.com"
 MIN_NET, MIN_C, BAND = 0.01, 10, 0.25
@@ -41,7 +42,46 @@ def kalshi_quotes(series):
     for s in series:
         for m in get_json(f"{KREST}/markets?series_ticker={s}&status=open&limit=1000", tries=3).get("markets") or []:
             q[m["ticker"]] = {k: num(m.get(f"{k}_dollars")) for k in ("yes_bid", "yes_ask", "no_bid", "no_ask")}
+            q[m["ticker"]].update(title=m.get("title") or "", rule=m.get("rules_primary") or "",
+                                  exp=m.get("expected_expiration_time") or m.get("close_time") or "")
     return q
+
+
+def cents(p):
+    return f"{p * 100:.1f}".rstrip("0").rstrip(".") + "¢"
+
+
+def poly_side(name):
+    for s in (" Yes", " No"):
+        if name.endswith(s):
+            return f'"{name[:-len(s)]}" {s.strip().upper()}'
+    return f'"{name}"'
+
+
+def settle(iso):
+    if not iso:
+        return "an unknown date"
+    t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    d = (t - datetime.now(timezone.utc)).days
+    return f"{t:%b} {t.day}, {t.year} ({'today' if d < 1 else 'tomorrow' if d == 1 else f'in {d} days'})"
+
+
+def gap_text(a, k, kside, ka, pa, pname, net, c):
+    rule, cut = k["rule"], ", then the market resolves to Yes"
+    rule = f"Kalshi YES wins if {rule[3:rule.index(cut)]}." if rule.startswith("If ") and cut in rule else f"Kalshi rule: {rule}"
+    note = ("\nNFL note: if the game ends in a tie, Kalshi pays NO on both teams but Polymarket pays 50¢ each, "
+            "so this hedge is not perfect." if a["g"] == "KXNFLGAME" else "")
+    return (f"💰 Price gap: Kalshi and Polymarket disagree (alert only, nothing was bought)\n"
+            f"{PLAIN.get(a['g'], a['g'])}: {k['title']}\n{rule[:300]}\n\n"
+            f"The trade: buy opposite sides on each site. Exactly one side pays $1.\n"
+            f"1. Kalshi: buy {kside.upper()} at {cents(ka)}\n"
+            f"2. Polymarket: buy {poly_side(pname)} at {cents(pa)}\n"
+            f"Cost {cents(ka + pa)} plus about {cents(1 - ka - pa - net)} fees. Payout $1.\n"
+            f"Profit: {cents(net)} per pair. Available at these prices: {c} pairs, about ${net * c:.2f} total.\n"
+            f"Money tied up until {settle(k['exp'])}.\n"
+            f"Kalshi: https://kalshi.com/markets/{a['g'].lower()}/{a['kt'].lower()}\n"
+            f"Polymarket: https://polymarket.com/event/{a['slug']}\n"
+            f"Before trading: prices move in seconds, and the Polymarket fee is an estimate.{note}")
 
 
 def poly_books(tokens):
@@ -100,12 +140,7 @@ def scan(arb, sent, hour):
             hour[:] = [t for t in hour if now - t < 3_600_000]
             if now - sent.get(key, 0) < DEDUPE_MS or len(hour) >= CAP_H:
                 continue
-            kbuy = f"Kalshi {kside.upper()} on {a['k']} at {ka2:.2f}"
-            pbuy = f"Polymarket '{pname}' at {pa:.2f}"
-            note = "\nNFL caveat: a tie pays Kalshi No on both sides but Polymarket 50/50." if a["g"] == "KXNFLGAME" else ""
-            dlv = alert(f"xvenue GAP (read-only, no orders placed): {a['g']}\nBuy {kbuy} + {pbuy}\n"
-                        f"Net {net * 100:.1f}c per contract after fees on {c} contracts (${net * c:.2f})\n"
-                        f"Polymarket: https://polymarket.com/event/{a['slug']}\nPoly fee formula UNVERIFIED.{note}")
+            dlv = alert(gap_text(a, k, kside, ka2, pa, pname, net, c))
             sent[key] = now
             hour.append(now)
             st["pings"] += 1

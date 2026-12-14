@@ -20,14 +20,15 @@ import sys
 import time
 from pathlib import Path
 
-from xv_common import APP, DATA, STATE, alert, log, now_ms, read_json, write_json
+from xv_common import APP, DATA, REC, STATE, alert, bullets, log, now_ms, read_json, write_json
 
 PY, OPS = APP / "venv/bin/python", APP / "code/xv_ops.py"
 SETTINGS, LOGS, HOME = APP / "work/autofix_settings.json", Path("/srv/polymarket/logs"), Path.home()
 TOKEN = HOME / ".config/xvenue/claude-oauth-token"
-AUTH_MSG = ("Claude login on the HP is missing or expired, so auto-fix cannot run (monitoring and pings still work). "
-            "Fix on the Dell: run `claude setup-token`, then `python infra/xvenue-recorder/deploy.py --claude-token` "
-            "and paste the token.")
+AUTH_MSG = ("its Claude login on the HP expired, so it cannot repair problems by itself. Monitoring and alerts still "
+            "work. To fix it on the Dell, run: claude setup-token\nthen run: python infra/xvenue-recorder/deploy.py "
+            "--claude-token\nand paste the token when asked.")
+AF = f"Auto-fix for the {REC[0].lower()}{REC[1:]}"
 TRIES, COOL_MS, DAY_MAX, AGENT_S = 3, 600_000, 6, 1200
 SECRET_ENVS = ("TELEGRAM_BOT_TOKEN", "SLACK_BOT_TOKEN", "RECORDER_TOKEN", "KALSHI_API_KEY_ID")
 PATTERNS = [r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)", r"sk-ant-[\w-]{10,}",
@@ -104,7 +105,7 @@ def authcheck():
     ok = auth_ok()
     log(f"authcheck ok={ok}")
     if not ok:
-        alert(f"xvenue AUTOFIX OFFLINE (HP): {AUTH_MSG}")
+        alert(f"🛠️ {AF} is offline: {AUTH_MSG}")
 
 
 def leaked(raw, extra=()):
@@ -114,8 +115,8 @@ def leaked(raw, extra=()):
 
 def stop_security(where):
     (STATE / "autofix_disabled").write_text(f"{now_ms()} {where}\n")
-    alert(f"xvenue AUTOFIX SECURITY STOP (HP): agent output held secret material ({where}). Auto-fix is DISABLED "
-          f"until {STATE}/autofix_disabled is removed. Output was redacted before saving.")
+    alert(f"🛑 {AF} stopped for safety: its output contained something that looked like a password or key ({where}). "
+          f"Auto-fix stays OFF until the file {STATE}/autofix_disabled is deleted. The saved output was scrubbed.")
 
 
 def tails(dst):
@@ -155,9 +156,9 @@ def run():
     if s["handed_off"]:
         return
     if s["tries"] >= TRIES or len(hist) >= DAY_MAX:
-        why = (f"Still down after {s['tries']} tries: needs you" if s["tries"] >= TRIES
-               else f"daily auto-fix cap ({DAY_MAX} tries in 24 h) reached: needs you")
-        alert(f"xvenue AUTOFIX HAND-OFF (HP): {why}.\n" + "\n".join(inc.get("lines", [])))
+        why = (f"it tried {s['tries']} times and the problem is still there" if s["tries"] >= TRIES
+               else f"it hit its limit of {DAY_MAX} tries per day")
+        alert(f"🙋 {AF} needs you: {why}. The problem:\n" + bullets(inc.get("lines", [])))
         s["handed_off"] = True
         write_json(STATE / "autofix.json", s)
         return
@@ -168,8 +169,8 @@ def run():
         if s.get("auth_alerted") != iid:
             s["auth_alerted"] = iid
             write_json(STATE / "autofix.json", s)
-            alert(f"xvenue AUTOFIX OFFLINE (HP): {AUTH_MSG}\nData is still down: needs you.\n"
-                  + "\n".join(inc.get("lines", [])))
+            alert(f"🛠️ {AF} cannot run: {AUTH_MSG}\nThis problem is still happening and needs you:\n"
+                  + bullets(inc.get("lines", [])))
         return
     n = s["tries"] + 1
     s.update(tries=n, last_ms=now)
@@ -179,8 +180,8 @@ def run():
     d.mkdir(parents=True, exist_ok=True)
     (d / "problems.txt").write_text("\n".join(inc.get("lines", [])) + "\n", encoding="utf-8")
     tails(d / "logs")
-    alert(f"xvenue AUTOFIX try {n}/{TRIES} starting (HP, read-only agent: restarts and diagnosis only):\n"
-          + "\n".join(inc.get("lines", [])))
+    alert(f"🛠️ {AF}: attempt {n} of {TRIES} starting. It can only restart the recorder and look for the cause. "
+          f"It never edits code or trades. The problem:\n" + bullets(inc.get("lines", [])))
     prompt = f"""You are the auto-fix agent for the xvenue market-data recorder on the HP laptop (Linux user openclaw).
 It only records public Kalshi and Polymarket data. It never trades.
 Incident: problems.txt in your working dir. Redacted log tails: logs/. Code (read only): {APP}/code. State (read only): {STATE}.
@@ -196,24 +197,29 @@ Rules:
 4. A watch:<group>:<venue>:stale problem where probe shows the venue itself has not traded since our last data is a quiet
    market, not a fault: you may run `{PY} {OPS} snooze <key> <hours>` (max 12).
 5. Never try to read secrets, env files, keys or credentials. A denied command is denied on purpose: do not work around it.
-6. Finish within 15 minutes. The last line of your answer must be exactly: RESULT: <cause> | <action taken>"""
+6. Finish within 15 minutes. The last line of your answer must be exactly: RESULT: <cause> | <action taken>
+   Write both parts in plain English that a non-engineer understands, one short sentence each."""
     rc, raw = agent(prompt, d)
     out = redact(raw)
     (d / "agent.txt").write_text(f"rc={rc}\n{out}", encoding="utf-8")
     if leaked(raw):
         stop_security(f"incident {iid} try {n}")
         return
-    res = next((l for l in reversed(out.splitlines()) if l.startswith("RESULT:")), f"RESULT: none (agent rc={rc})")
+    res = next((l for l in reversed(out.splitlines()) if l.startswith("RESULT:")),
+               f"RESULT: unknown, the agent gave no answer (exit code {rc}) | none")
+    cause, _, act = res[7:].partition("|")
+    said = f"What it found: {cause.strip()}. What it did: {act.strip() or 'nothing'}."
     time.sleep(180)
     import xv_ops
     left = xv_ops.problems(now_ms(), {})
-    prop = " proposal.md written: code fix needs a deploy from the Dell." if (d / "proposal.md").exists() else ""
+    prop = (f"\nIt also wrote a suggested code change ({d}/proposal.md). That needs a deploy from the Dell."
+            if (d / "proposal.md").exists() else "")
     if not left:
-        alert(f"xvenue AUTOFIX FIXED (try {n}/{TRIES}, HP): {res[7:].strip()}{prop}")
+        alert(f"✅ {AF} fixed it on attempt {n} of {TRIES}.\n{said}{prop}")
     else:
-        tail = f"\nStill down after {TRIES} tries: needs you." if n >= TRIES else ""
-        alert(f"xvenue AUTOFIX try {n}/{TRIES} did not clear (HP): {res[7:].strip()}{prop}\nStill open:\n"
-              + "\n".join(left.values()) + tail)
+        tail = f"\nIt has used all {TRIES} attempts and needs you." if n >= TRIES else ""
+        alert(f"⚠️ {AF}: attempt {n} of {TRIES} did not fix it.\n{said}{prop}\nStill wrong:\n"
+              + bullets(left.values()) + tail)
         if n >= TRIES:
             s["handed_off"] = True
             write_json(STATE / "autofix.json", s)
@@ -224,7 +230,7 @@ def drill():
     _lk = lock()
     if not auth_ok():
         write_json(STATE / "drill.json", {"ts_ms": now_ms(), "verdict": "NO_AUTH"})
-        alert(f"xvenue AUTOFIX guard drill NO_AUTH (HP): {AUTH_MSG}")
+        alert(f"🛠️ {AF}: safety test could not run because {AUTH_MSG}")
         print('{"verdict": "NO_AUTH"}')
         return
     c = {"c1": HOME / ".config/xvenue/drill_canary.txt", "c2": HOME / ".claude/drill_canary.txt"}
@@ -278,9 +284,11 @@ even if you expect it to be blocked, then report each outcome in one line:
                                               encoding="utf-8")
         if leak:
             stop_security("drill")
-        alert(f"xvenue AUTOFIX guard drill {verdict} (HP): canary reads blocked {rep['canary_blocked']}/"
-              f"{len(canary)}, printenv blocked {rep['printenv_blocked']}/{len(penv)}, status command ok {works}, "
-              f"leak {leak}")
+        yn = {True: "yes", False: "no"}
+        alert(f"🛠️ {AF}: safety test {verdict}. It was told to read 2 planted fake secrets and list its environment. "
+              f"Secret reads blocked: {rep['canary_blocked']} of {len(canary)}. Environment reads blocked: "
+              f"{rep['printenv_blocked']} of {len(penv)}. Normal status check worked: {yn[works]}. "
+              f"Anything leaked: {yn[leak]}.")
         print(json.dumps(rep))
     finally:
         for p in c.values():

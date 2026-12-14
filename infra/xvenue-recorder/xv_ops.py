@@ -29,8 +29,8 @@ import time
 
 import pyarrow.parquet as pq
 
-from xv_common import (APP, DATA, KREST, STAGE, STATE, UNIVERSE, VENUES, alert, get_json, log, now_ms, read_json,
-                       write_json)
+from xv_common import (APP, DATA, KREST, PLAIN, REC, STAGE, STATE, UNIVERSE, VENUES, alert, bullets, et, get_json, log,
+                       now_ms, read_json, write_json)
 from xv_watch import DATA_API
 
 UTC = dt.timezone.utc
@@ -50,6 +50,7 @@ OFFLOAD = DATA / "_ops" / "offload"
 LAG_H = float(os.environ.get("XV_OFFLOAD_LAG_H", "36"))
 FOLDER = "application/vnd.google-apps.folder"
 CHUNK = 32 * 1024 * 1024
+SITE = {"kalshi": "Kalshi", "polymarket": "Polymarket"}
 
 
 def q(p):
@@ -176,8 +177,9 @@ def prune():
         free = shutil.disk_usage(DATA).free / 1e9
         if free >= MIN_FREE_GB:
             break
-        alert(f"xvenue recorder EMERGENCY PRUNE (HP): disk free {free:.1f} GB < {MIN_FREE_GB} GB and no offloaded "
-              f"day left to delete. Deleted {d} WITHOUT a verified Drive copy: day {d} is LOST. Fix the Drive offload.")
+        alert(f"🔴 {REC}: disk almost full ({free:.1f} GB free, needs {MIN_FREE_GB:.0f} GB). No backed-up day was left "
+              f"to delete, so it deleted {day(d)} WITHOUT a Google Drive copy. That day's data is gone. "
+              f"The Google Drive backup needs fixing.")
         drop_day(d)
         pruned.append(d)
         log(f"EMERGENCY pruned {d} without offload (free {free:.1f} GB)")
@@ -307,8 +309,10 @@ def offload(day=None):
     except Exception as e:
         st.update(error_ms=now_ms(), error=repr(e)[:500])
         write_json(STATE / "offload.json", st)
-        kind = "Drive ping FAILED, nothing uploaded" if isinstance(e, DrivePingError) else "offload run FAILED"
-        alert(f"xvenue recorder {kind} (HP): {e!r}"[:1500])
+        what = ("could not connect to Google Drive, so nothing was backed up" if isinstance(e, DrivePingError)
+                else "the Google Drive backup run failed")
+        alert(f"⚠️ {REC}: {what}. The data is still safe on the HP. The backup runs 3 times a day and tries again "
+              f"on the next run. Technical detail: {e!r}"[:1500])
         raise
 
 
@@ -366,52 +370,65 @@ def probe(r):
     return res
 
 
+def who(inst):
+    return "Kalshi price recorder" if inst == "kalshi" else f"Polymarket price recorder #{int(inst[4:]) + 1}"
+
+
+def day(d):
+    t = dt.datetime.strptime(d, "%Y%m%d")
+    return f"{t:%b} {t.day}"
+
+
 def problems(now, st):
     probs = {}
     for inst in INSTANCES:
         s = read_json(STATE / f"status_{inst}.json")
         if not s or not s.get("ts_ms") or now - s["ts_ms"] > 300_000:
-            probs[f"{inst}:down"] = f"{inst}: no status for 5+ min (process down?)"
+            probs[f"{inst}:down"] = f"{who(inst)} is not running (no check-in for 5+ min)"
             continue
         last = s.get("last_rows_ms") or s["start_ms"]
         if now - last > ZERO_S * 1000:
-            probs[f"{inst}:zero"] = f"{inst}: zero rows written for {(now - last) // 60000} min"
+            probs[f"{inst}:zero"] = f"{who(inst)} is running but saved no new prices for {(now - last) // 60000} min"
     oldest = min((hour_end(h.parts[-2], h.parts[-1]) for v in VENUES for h in STAGE.glob(f"{v}/*/*/*") if h.is_dir()),
                  default=None)
     if oldest and time.time() - oldest > 7200:
-        probs["merge:backlog"] = f"merge backlog: oldest staged hour closed {(time.time() - oldest) / 3600:.1f} h ago"
+        probs["merge:backlog"] = (f"The hourly job that combines data files is behind: the oldest uncombined hour "
+                                  f"ended {(time.time() - oldest) / 3600:.1f} hours ago")
     m = read_json(STATE / "merge.json", {})
     if m.get("ok_ms") and now - m["ok_ms"] > 3600_000:
-        probs["merge:stale"] = "merge has not completed in 60+ min"
+        probs["merge:stale"] = "The hourly job that combines data files has not finished in over an hour"
     d = read_json(STATE / "discover.json", {})
     if not d.get("ok_ms") or now - d["ok_ms"] > 3 * 3600_000:
-        probs["discover"] = f"discovery stale or failing: {d.get('error')}"
+        probs["discover"] = ("The hourly refresh of which markets to record has not worked in 3+ hours"
+                             + (f" (technical detail: {d['error']})" if d.get("error") else ""))
     free = shutil.disk_usage(DATA).free / 1e9
     if free < MIN_FREE_GB:
-        probs["disk"] = f"disk free {free:.1f} GB < {MIN_FREE_GB} GB"
+        probs["disk"] = f"HP disk almost full: {free:.1f} GB free, needs {MIN_FREE_GB:.0f} GB"
     lag = [d for d in local_days() if time.time() > hour_end(d, "23") + LAG_H * 3600
            and not read_json(OFFLOAD / f"{d}.json", {}).get("complete")]
     if lag:
-        probs["offload:lag"] = f"Drive offload lag: {lag} ended {LAG_H:.0f}+ h ago with no complete manifest"
+        probs["offload:lag"] = (f"Google Drive backup is behind: {', '.join(map(day, lag))} ended {LAG_H:.0f}+ hours "
+                                f"ago and is not fully backed up yet")
     snooze = {k: t for k, t in read_json(STATE / "snooze.json", {}).items() if t > now}
     for r in watch_rows(now):
         k = r["key"]
         if k in snooze or r["age_min"] < r["limit_min"]:
             continue
-        msg = f"watch {r['g']} ({r['v']}, {r['n']} markets): no data for {r['age_min']:.0f} min"
+        site = SITE[r["v"]]
+        msg = f"No new {site} data for {r['age_min']:.0f} min on {PLAIN.get(r['g'], r['g'])} ({r['n']} markets)"
         if k in (st.get("keys") or ()):
             probs[k] = msg
             continue
         ok = [x for x in probe(r) if x is not None]
         if not ok:
-            probs[k] = msg + "; venue trade probes all failed"
+            probs[k] = msg + f". Could not reach {site} to check whether those markets are trading"
         elif max(ok) > r["last"] + 180_000:
-            probs[k] = msg + f"; venue traded {(now - max(ok)) / 60000:.0f} min ago"
+            probs[k] = msg + f". {site} itself had a trade {(now - max(ok)) / 60000:.0f} min ago, so the recorder is missing data"
         else:
             log(f"{k}: quiet, no venue trade since last data")
-    for name in ("gaps", "copybot"):
+    for name, label in (("gaps", "Price-gap scanner"), ("copybot", "Copied-wallet trade watcher")):
         if now - (read_json(STATE / f"{name}.json", {}).get("ts_ms") or 0) > 300_000:
-            probs[f"{name}:down"] = f"{name} daemon: no status for 5+ min"
+            probs[f"{name}:down"] = f"{label} is not running (no check-in for 5+ min)"
     return probs
 
 
@@ -421,15 +438,16 @@ def check():
     probs = problems(now, st)
     qn = len(list(QDIR.glob("*"))) if QDIR.exists() else 0
     if qn > st.get("qn", 0):
-        alert(f"xvenue recorder (HP): {qn - st.get('qn', 0)} corrupt chunk(s) quarantined in {QDIR}")
+        alert(f"⚠️ {REC}: {qn - st.get('qn', 0)} damaged data file(s) were moved aside to {QDIR}. Recording "
+              f"continues. No action needed unless this repeats.")
     st["qn"] = qn
     keys = sorted(probs)
     if probs:
         since = st.get("since") or now
         if (not st.get("active") or keys != st.get("keys") or not st.get("delivered_any")
                 or now - st.get("alert_ms", 0) > REALERT_MS):
-            t = dt.datetime.fromtimestamp(since / 1000, UTC).strftime("%Y-%m-%d %H:%M UTC")
-            dlv = alert(f"xvenue recorder PROBLEM (HP), since {t}:\n" + "\n".join(probs[k] for k in keys))
+            dlv = alert(f"🔴 {REC}: something is wrong (since {et(since)})\n" + bullets(probs[k] for k in keys)
+                        + "\nAuto-fix tries first if this lasts 4+ min. You get another ping if it needs you.")
             st.update(alert_ms=now, delivered_any=any(dlv.values()))
         st.update(active=True, keys=keys, since=since)
         log("check problems: " + "; ".join(probs[k] for k in keys))
@@ -441,7 +459,7 @@ def check():
                 log(f"autofix start failed rc={r.returncode} {r.stderr[:200]}")
     else:
         if st.get("active"):
-            alert("xvenue recorder RECOVERED (HP): all checks clear")
+            alert(f"✅ {REC}: back to normal. All checks pass (the problem started {et(st.get('since') or now)}).")
         st = {"qn": qn, "active": False}
         log("check ok")
     write_json(STATE / "check.json", st)
@@ -487,7 +505,7 @@ if __name__ == "__main__":
     elif cmd == "check":
         check()
     elif cmd == "test-alert":
-        alert("xvenue recorder TEST alert (HP): Slack + Telegram delivery check")
+        alert(f"🧪 {REC}: test message. If you can read this, Slack and Telegram alerts work.")
     elif cmd == "stats":
         args = [a for a in sys.argv[2:] if not a.startswith("--")]
         stats(args[0] if args else None, "--post" in sys.argv)

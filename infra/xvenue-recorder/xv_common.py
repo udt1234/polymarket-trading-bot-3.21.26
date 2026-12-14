@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 APP = Path(os.environ.get("XV_APP", "/srv/polymarket/xvenue-recorder"))
 DATA = Path(os.environ.get("XV_DATA", "/srv/polymarket/PolyMarket_Bot/_DataMetricPulls/l2_history/xvenue"))
@@ -19,6 +20,16 @@ KREST = "https://api.elections.kalshi.com/trade-api/v2"
 VENUES = ("kalshi", "polymarket")
 CATS = ("Sports", "Esports", "Crypto", "Weather", "Mentions", "Economy", "Fed", "Finance", "Tech", "Science",
         "Culture", "Elections", "Politics", "Geopolitics", "World", "Business")
+REC = "Market data recorder (HP laptop)"
+PLAIN = {"KXFEDDECISION": "Fed rate decision", "KXNBAGAME": "NBA games", "KXNHLGAME": "NHL games",
+         "KXNFLGAME": "NFL games", "KXEPLGAME": "Premier League soccer", "KXSERIEAGAME": "Serie A soccer",
+         "KXNCAAMBGAME": "men's college basketball", "KXLALIGAGAME": "La Liga soccer", "KXNCAAFGAME": "college football",
+         "KXBUNDESLIGAGAME": "Bundesliga soccer", "KXLIGUE1GAME": "Ligue 1 soccer", "KXATPMATCH": "men's tennis (ATP)",
+         "KXWTAMATCH": "women's tennis (WTA)", "KXUCLGAME": "Champions League soccer",
+         "KXUELGAME": "Europa League soccer", "KXUFCFIGHT": "UFC fights", "KXTRUMPMENTION": "what Trump will say",
+         "KXCPI": "US inflation (CPI)", "KXU3": "US unemployment rate", "KXRATECUTCOUNT": "number of Fed rate cuts",
+         "KXNETFLIXRANKSHOW": "top Netflix show", "bond": "near-certain markets", "copybot": "copied wallets' markets",
+         "temperature": "temperature markets", "mention": "mention markets"}
 
 try:
     import orjson
@@ -36,6 +47,15 @@ except ImportError:
 
 def now_ms():
     return int(time.time() * 1000)
+
+
+def et(ms):
+    t = datetime.fromtimestamp(ms / 1000, ZoneInfo("America/New_York"))
+    return f"{t:%b} {t.day}, {t.hour % 12 or 12}:{t:%M} {'AM' if t.hour < 12 else 'PM'} ET"
+
+
+def bullets(lines):
+    return "\n".join(f"• {x}" for x in lines)
 
 
 def log(msg):
