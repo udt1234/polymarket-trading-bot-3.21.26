@@ -4,8 +4,10 @@ Every 60 s: reload the arb pairs from the universe (built by xv_discover), price
   P_YES + K_NO
 Screen: 1 - cost - unrounded fees >= 1c. Confirm on the Kalshi orderbook: depth c >= 10 contracts on both venues and
 net >= 1c per contract with Kalshi's rounded-up fee on c contracts. Confirmed gaps go to DATA/_ops/gaps.jsonl and ping
-Slack + Telegram (30 min dedupe per market and leg, max 10 pings per hour). Pairs whose mids differ by more than 25c
-are skipped as a likely mapping or stale-quote problem. Polymarket fee = rate * (p(1-p))^exponent from the market's
+Slack + Telegram only when worth acting on: profit >= $5 total, settles within 30 days, Kalshi between 3c and 97c (not
+decided), and the gap still holds on a fresh re-check of both books. The same market and leg pings again only after
+24 h or when total profit doubles. Max 10 pings per hour. Pairs whose mids differ by more than 25c are skipped as a
+likely mapping or stale-quote problem. Polymarket fee = rate * (p(1-p))^exponent from the market's
 feeSchedule (formula UNVERIFIED). NFL: a tie pays Kalshi No on both sides but Polymarket 50/50, so the hedge is imperfect.
 Status: STATE/gaps.json, ts_ms = last successful cycle (xv_ops check alerts when it goes 5+ min stale)."""
 import json
@@ -17,7 +19,8 @@ from xv_common import DATA, KREST, PLAIN, STATE, UNIVERSE, alert, get_json, log,
 
 CLOB = "https://clob.polymarket.com"
 MIN_NET, MIN_C, BAND = 0.01, 10, 0.25
-DEDUPE_MS, CAP_H, LOOP_S = 1_800_000, 10, 60
+REPING_MS, CAP_H, LOOP_S = 86_400_000, 10, 60
+MIN_USD, MAX_LOCK_D, LIVE_LO, LIVE_HI = 5.0, 30, 0.03, 0.97
 OUT = DATA / "_ops" / "gaps.jsonl"
 SENT = STATE / "gaps_sent.json"
 
@@ -58,11 +61,14 @@ def poly_side(name):
     return f'"{name}"'
 
 
+def lock_days(iso):
+    return (datetime.fromisoformat(iso.replace("Z", "+00:00")) - datetime.now(timezone.utc)).days if iso else 0
+
+
 def settle(iso):
     if not iso:
         return "an unknown date"
-    t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
-    d = (t - datetime.now(timezone.utc)).days
+    t, d = datetime.fromisoformat(iso.replace("Z", "+00:00")), lock_days(iso)
     return f"{t:%b} {t.day}, {t.year} ({'today' if d < 1 else 'tomorrow' if d == 1 else f'in {d} days'})"
 
 
@@ -104,6 +110,15 @@ def kalshi_ask(ticker, side):
     return round(1 - num(p), 4), num(s)
 
 
+def recheck(a, kside, tok):
+    ka, ks = kalshi_ask(a["k"], kside)
+    pa, ps = poly_books({tok}).get(tok, {"ask": (0, 0)})["ask"]
+    c = math.floor(min(ks, ps))
+    if not ka or not pa or c < MIN_C:
+        return None
+    return ka, pa, c, 1 - ka - pa - kfee(ka, c, a["km"]) / c - pfee(pa, a["pf"])
+
+
 def scan(arb, sent, hour):
     kq = kalshi_quotes(sorted({a["g"] for a in arb}))
     pb = poly_books({t for a in arb for t in (a["py"], a["pn"])})
@@ -115,8 +130,8 @@ def scan(arb, sent, hour):
         st["priced"] += 1
         if abs((k["yes_bid"] + k["yes_ask"]) / 2 - (y["bid"][0] + y["ask"][0]) / 2) > BAND:
             continue
-        for leg, kside, ka, pbook, pname in (("K_YES+P_NO", "yes", k["yes_ask"], n, a["on"]),
-                                             ("P_YES+K_NO", "no", k["no_ask"], y, a["oy"])):
+        for leg, kside, ka, pbook, pname, tok in (("K_YES+P_NO", "yes", k["yes_ask"], n, a["on"], a["pn"]),
+                                                  ("P_YES+K_NO", "no", k["no_ask"], y, a["oy"], a["py"])):
             pa, ps = pbook["ask"]
             if not (0 < ka < 1 and 0 < pa < 1):
                 continue
@@ -136,12 +151,19 @@ def scan(arb, sent, hour):
                    "net_per_contract": round(net, 4), "poly_outcome": pname}
             with open(OUT, "a", encoding="utf-8") as f:
                 f.write(json.dumps(row) + "\n")
-            key, now = f"{a['k']}|{leg}", now_ms()
+            key, now, mid = f"{a['k']}|{leg}", now_ms(), (k["yes_bid"] + k["yes_ask"]) / 2
+            last = sent.get(key)
             hour[:] = [t for t in hour if now - t < 3_600_000]
-            if now - sent.get(key, 0) < DEDUPE_MS or len(hour) >= CAP_H:
+            if (net * c < MIN_USD or lock_days(k["exp"]) > MAX_LOCK_D or not LIVE_LO < mid < LIVE_HI
+                    or len(hour) >= CAP_H or last and now - last["ms"] < REPING_MS and net * c < 2 * last["usd"]):
                 continue
+            r = recheck(a, kside, tok)
+            if not r or r[3] < MIN_NET or r[3] * r[2] < MIN_USD:
+                log(f"gap {key} gone on re-check {r}")
+                continue
+            ka2, pa, c, net = r
             dlv = alert(gap_text(a, k, kside, ka2, pa, pname, net, c))
-            sent[key] = now
+            sent[key] = {"ms": now, "usd": round(net * c, 2)}
             hour.append(now)
             st["pings"] += 1
             log(f"gap ping {key} net={net:.4f} c={c} delivered={dlv}")
@@ -150,14 +172,14 @@ def scan(arb, sent, hour):
 
 def main():
     d = read_json(SENT, {})
-    sent, hour, errs = d.get("sent") or {}, d.get("hour") or [], 0
+    sent, hour, errs = {k: v for k, v in (d.get("sent") or {}).items() if isinstance(v, dict)}, d.get("hour") or [], 0
     while True:
         t0 = time.time()
         try:
             arb = (read_json(UNIVERSE, {}).get("watch") or {}).get("arb") or []
             st = scan(arb, sent, hour)
             write_json(STATE / "gaps.json", {"ts_ms": now_ms(), "cycle_s": round(time.time() - t0, 1), "errors": errs, **st})
-            sent = {k: v for k, v in sent.items() if now_ms() - v < DEDUPE_MS}
+            sent = {k: v for k, v in sent.items() if now_ms() - v["ms"] < REPING_MS}
             write_json(SENT, {"sent": sent, "hour": hour})
         except Exception as e:
             errs += 1
