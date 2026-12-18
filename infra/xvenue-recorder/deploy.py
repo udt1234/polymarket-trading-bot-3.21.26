@@ -187,6 +187,14 @@ def read_key():
     return env, Path(kpath).read_text(encoding="utf-8")
 
 
+def sandbox_deps():
+    rc, out = ocsudo.run_root("command -v socat >/dev/null && command -v bwrap >/dev/null && echo 'sandbox deps ok' || "
+                              "DEBIAN_FRONTEND=noninteractive apt-get install -y -q socat bubblewrap")
+    print(out.strip())
+    if rc:
+        raise SystemExit(f"sandbox deps step failed rc={rc}")
+
+
 def hp(env, pem, restart):
     files = "".join(put(f"{APP}/code/{f}", (HERE / f).read_text(encoding="utf-8"), "640") for f in FILES)
     units = "".join(put(f"{UNITS}/{n}", body, "644") for n, body in UNIT_FILES.items())
@@ -308,6 +316,7 @@ def main():
         return slack_token()
     env, pem = read_key()
     if "--sync-only" not in sys.argv:
+        sandbox_deps()
         hp(env, pem, "--no-restart" not in sys.argv)
     syncthing()
 
