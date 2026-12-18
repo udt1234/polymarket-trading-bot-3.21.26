@@ -270,7 +270,7 @@ def slack_api(tok, method, payload):
 
 def slack_token():
     import getpass
-    tok = getpass.getpass("Paste the Polymarket Bot 'Bot User OAuth Token' (xoxb-..., hidden): ").strip()
+    tok = getpass.getpass("Paste the PolyBot 'Bot User OAuth Token' (xoxb-..., hidden): ").strip()
     if not re.fullmatch(r"xoxb-[\w-]{20,}", tok):
         raise SystemExit("not a Slack bot token; nothing written")
     me = slack_api(tok, "auth.test", {})
@@ -292,7 +292,7 @@ def slack_token():
         f"chmod 600 {POLY_ENV}.tmp && mv {POLY_ENV}.tmp {POLY_ENV}\n"
         f"export XDG_RUNTIME_DIR=/run/user/$(id -u)\nsystemctl --user restart {' '.join(DAEMONS)}\n"
         f"set -a; . {POLY_ENV}; set +a; cd {APP}/code\n"
-        f"{PY} -c 'from xv_common import slack; print(\"test DM delivered=\" + str(slack(\":white_check_mark: Polymarket Bot connected. All Polymarket and Kalshi alerts from the HP Laptop now come from this bot.\")).lower())'\n")
+        f"{PY} -c 'from xv_common import slack; print(\"test DM delivered=\" + str(slack(\":white_check_mark: PolyBot connected. All Polymarket and Kalshi alerts from the HP Laptop now come from this bot.\")).lower())'\n")
 
 
 def main():
