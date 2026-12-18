@@ -253,10 +253,15 @@ EOF
 
 
 def claude_token():
-    import getpass
-    tok = getpass.getpass("Paste the value printed by `claude setup-token` (hidden): ").strip()
+    import subprocess
+    input("Copy the whole sk-ant-oat token (both lines), then press Enter here: ")
+    ps = ["powershell", "-NoProfile", "-Command"]
+    clip = subprocess.run(ps + ["Get-Clipboard -Raw"], capture_output=True, text=True).stdout
+    subprocess.run(ps + ["Set-Clipboard -Value ' '"])
+    tok = re.sub(r"\s+", "", clip or "")
     if not re.fullmatch(r"sk-ant-oat[\w-]{20,}", tok):
-        raise SystemExit("not a claude setup-token value; nothing written")
+        raise SystemExit("clipboard does not hold a claude setup-token value; nothing written")
+    print(f"token read from clipboard ({len(tok)} chars), clipboard cleared")
     run("mkdir -p /home/openclaw/.config/xvenue && chmod 700 /home/openclaw/.config/xvenue\n" + put(CLAUDE_TOKEN, tok + "\n", "600")
         + f"export XDG_RUNTIME_DIR=/run/user/$(id -u)\nsystemctl --user start xvenue-autofix-drill.service\ncat {APP}/state/drill.json\n")
 
