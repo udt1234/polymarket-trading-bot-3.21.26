@@ -15,7 +15,6 @@ HERE = Path(__file__).resolve().parent
 BOT = HERE.parents[1]
 PULL = CC / 'Personal/polymarket-tweet-recorder/pull_and_merge.py'
 SHARED_ENV = Path.home() / '.credentials/shared.env'
-JAXON_BOT_ENV = CC / 'X Agency/Tools/jaXon Slack Bot/.env'
 REMOTE = '/srv/polymarket'
 UNITS = '/home/openclaw/.config/systemd/user/'
 
@@ -46,7 +45,7 @@ def env_text():
     rows = [
         '# Polymarket recurring jobs. Deployed from the Dell, do not edit here.',
         'RECORDER_TOKEN=' + env_value(SHARED_ENV, 'RECORDER_TOKEN'),
-        'SLACK_BOT_TOKEN=' + env_value(JAXON_BOT_ENV, 'SLACK_BOT_TOKEN'),
+        'SLACK_BOT_TOKEN=' + env_value(SHARED_ENV, 'POLYMARKET_SLACK_BOT_TOKEN'),
         'SLACK_DM_USER=UENMV44H3',
         'PYTHONUTF8=1',
         '',
