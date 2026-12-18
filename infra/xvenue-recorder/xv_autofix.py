@@ -1,6 +1,7 @@
 """Guarded auto-fix agent for the xvenue recorder (HP). Started by xv_ops check when a problem persists 4+ min.
-One try = headless Claude Code (sonnet) with --restricted, an allowlist of commands (xvenue unit restarts, status, logs,
-xv_ops problems/probe/snooze), file tools confined to the incident dir + code + state, deny rules on every secret path,
+One try = headless Claude Code (sonnet) with --restricted, Bash in the sandbox (writes only state/, network only the
+two venue APIs; venv certifi CA because /etc is unreadable there), an allowlist of commands (xvenue unit restarts,
+status, logs, xv_ops problems/probe/snooze), file tools confined to the incident dir + code + state, deny rules on every secret path,
 and a scrubbed env (no tokens or keys). It never edits code: a code fix lands as proposal.md for a deploy from the Dell.
 3 tries per incident, 10 min apart, max 6 per day, then one hand-off ping. Pings before and after every try.
 Output is redacted; a secret in the raw output disables auto-fix (state/autofix_disabled) and pings SECURITY STOP.
@@ -19,6 +20,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+import certifi
 
 from xv_common import APP, DATA, REC, STATE, alert, bullets, log, now_ms, read_json, write_json
 
@@ -62,16 +65,20 @@ def settings():
     deny = ([f"Read(/{HOME}/{p})" for p in (".claude/**", ".xvenue.env", ".polymarket.env", ".kalshi/**",
                                             ".kalshi-weather.env", ".config/**", ".ssh/**", ".credentials/**",
                                             ".claude.json", ".bash_history")]
-            + ["Read(//proc/**)", "Read(//etc/**)", f"Edit(/{APP}/code/**)", f"Edit(/{STATE}/**)",
-               f"Edit(/{HOME}/**)", f"Edit(/{APP}/venv/**)"]
+            + ["Read(//proc/**)", "Read(//etc/**)", f"Edit(/{APP}/code/**)", f"Edit(/{HOME}/**)",
+               f"Edit(/{APP}/venv/**)"]
             + [f"Bash(systemctl --user {v}*)" for v in ("show", "cat", "edit", "set-environment", "import-environment",
                                                        "stop", "disable", "mask", "kill", "revert")]
             + [f"Bash(systemctl --user {v} xvenue-autofix*)" for v in ("restart", "start")]
             + [f"Bash({c}*)" for c in ("curl", "wget", "ps", "rm", "cat", "tail", "head", "less", "more", "env",
-                                       "printenv", "sudo", "python", "bash", "sh ", "nc ", "ssh", "scp", "kill",
+                                       "printenv", "sudo", "bash", "sh ", "nc ", "ssh", "scp", "kill",
                                        "pkill", "cp ", "mv ", "tee", "dd ", "grep", "find", "awk", "sed", "export",
                                        "source", ". ", "set", "declare", "strings", "xxd", "od ", "base64")])
-    write_json(SETTINGS, {"permissions": {"allow": allow, "deny": deny}})
+    sandbox = {"enabled": True, "autoAllowBashIfSandboxed": False, "allowUnsandboxedCommands": False,
+               "network": {"allowAllUnixSockets": True, "allowedDomains": ["api.elections.kalshi.com",
+                                                                           "data-api.polymarket.com"]},
+               "filesystem": {"allowWrite": [str(STATE), f"/run/user/{os.getuid()}/bus"]}}
+    write_json(SETTINGS, {"permissions": {"allow": allow, "deny": deny}, "sandbox": sandbox})
 
 
 def agent(prompt, cwd, stream=False, timeout=AGENT_S):
@@ -82,6 +89,7 @@ def agent(prompt, cwd, stream=False, timeout=AGENT_S):
     cmd += ["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "text"]
     env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
     env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
+    env["SSL_CERT_FILE"] = certifi.where()
     if TOKEN.exists():
         env["CLAUDE_CODE_OAUTH_TOKEN"] = TOKEN.read_text().strip()
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

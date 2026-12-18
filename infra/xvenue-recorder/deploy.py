@@ -27,7 +27,7 @@ DELL_PATH = CC / "Personal/PolyMarket_Bot/_DataMetricPulls/l2_history/xvenue"
 READ_KEY_ID = "30aa072b-a071-4ccd-a827-2b19e2b37c02"
 FILES = ["xv_common.py", "xv_discover.py", "xv_recorder.py", "xv_ops.py", "match_v2.py", "xv_watch.py", "xv_gaps.py",
          "xv_copybot.py", "xv_autofix.py"]
-PKGS = "pyarrow duckdb websockets cryptography orjson numpy scipy scikit-learn google-auth google-api-python-client"
+PKGS = "pyarrow duckdb websockets cryptography orjson numpy scipy scikit-learn google-auth google-api-python-client certifi"
 INSTANCES = ["kalshi", "poly0", "poly1", "poly2", "poly3"]
 DAEMONS = ["xvenue-gaps.service", "xvenue-copybot.service"]
 RETAIN_GB = os.environ.get("XV_RETAIN_GB", "60")
