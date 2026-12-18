@@ -34,6 +34,8 @@ RETAIN_GB = os.environ.get("XV_RETAIN_GB", "60")
 DRIVE_ID = "0AKNFhtsCTTZMUk9PVA"
 DRIVE_SA = "/home/openclaw/.config/xvenue/drive-sa.json"
 CLAUDE_TOKEN = "/home/openclaw/.config/xvenue/claude-oauth-token"
+POLY_ENV = "/home/openclaw/.polymarket.env"
+JAXON_BOT_ID = "B0B7071EAAG"
 
 ENVS = (f"EnvironmentFile=/home/openclaw/.polymarket.env\nEnvironmentFile={ENV}\n"
         f"Environment=XV_APP={APP} XV_DATA={DATA} PYTHONUNBUFFERED=1\nWorkingDirectory={APP}/code\nUMask=0027\n")
@@ -259,10 +261,46 @@ def claude_token():
         + f"export XDG_RUNTIME_DIR=/run/user/$(id -u)\nsystemctl --user start xvenue-autofix-drill.service\ncat {APP}/state/drill.json\n")
 
 
+def slack_api(tok, method, payload):
+    req = urllib.request.Request(f"https://slack.com/api/{method}", data=json.dumps(payload).encode(),
+                                 headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json; charset=utf-8"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def slack_token():
+    import getpass
+    tok = getpass.getpass("Paste the Polymarket Bot 'Bot User OAuth Token' (xoxb-..., hidden): ").strip()
+    if not re.fullmatch(r"xoxb-[\w-]{20,}", tok):
+        raise SystemExit("not a Slack bot token; nothing written")
+    me = slack_api(tok, "auth.test", {})
+    if not me.get("ok") or not me.get("bot_id") or me["bot_id"] == JAXON_BOT_ID:
+        raise SystemExit(f"token rejected ({me.get('error') or 'not a bot, or the jaXon marketing bot'}); nothing written")
+    print(f"token ok: bot {me.get('user')} in {me.get('team')}")
+    shared = os.path.expanduser("~/.credentials/shared.env")
+    s = open(shared, encoding="utf-8", newline="").read()
+    nl, line = "\r\n" if "\r\n" in s else "\n", f"POLYMARKET_SLACK_BOT_TOKEN={tok}"
+    s, n = re.subn(r"(?m)^POLYMARKET_SLACK_BOT_TOKEN=[^\r\n]*", lambda _: line, s)
+    if not n:
+        s += ("" if s.endswith("\n") or not s else nl) + line + nl
+    with open(shared + ".tmp", "w", encoding="utf-8", newline="") as f:
+        f.write(s)
+    os.replace(shared + ".tmp", shared)
+    print("shared.env: POLYMARKET_SLACK_BOT_TOKEN set")
+    b64 = base64.b64encode(f"SLACK_BOT_TOKEN={tok}\n".encode()).decode()
+    run(f"set -e\numask 077\n{{ grep -v '^SLACK_BOT_TOKEN=' {POLY_ENV}; printf %s '{b64}' | base64 -d; }} > {POLY_ENV}.tmp\n"
+        f"chmod 600 {POLY_ENV}.tmp && mv {POLY_ENV}.tmp {POLY_ENV}\n"
+        f"export XDG_RUNTIME_DIR=/run/user/$(id -u)\nsystemctl --user restart {' '.join(DAEMONS)}\n"
+        f"set -a; . {POLY_ENV}; set +a; cd {APP}/code\n"
+        f"{PY} -c 'from xv_common import slack; print(\"test DM delivered=\" + str(slack(\":white_check_mark: Polymarket Bot connected. All Polymarket and Kalshi alerts from the HP Laptop now come from this bot.\")).lower())'\n")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if "--claude-token" in sys.argv:
         return claude_token()
+    if "--slack-token" in sys.argv:
+        return slack_token()
     env, pem = read_key()
     if "--sync-only" not in sys.argv:
         hp(env, pem, "--no-restart" not in sys.argv)

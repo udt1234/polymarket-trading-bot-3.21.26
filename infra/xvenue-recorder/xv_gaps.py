@@ -7,7 +7,8 @@ net >= 1c per contract with Kalshi's rounded-up fee on c contracts. Confirmed ga
 Slack + Telegram only when worth acting on: profit >= $5 total, settles within 30 days, Kalshi between 3c and 97c (not
 decided), and the gap still holds on a fresh re-check of both books. The same market and leg pings again only after
 24 h or when total profit doubles. Max 10 pings per hour. Pairs whose mids differ by more than 25c are skipped as a
-likely mapping or stale-quote problem. Polymarket fee = rate * (p(1-p))^exponent from the market's
+likely mapping or stale-quote problem. Pairs whose Kalshi YES team name matches the Polymarket NO outcome better than
+the YES outcome are skipped (logged once) as a likely wrong-team pairing. Polymarket fee = rate * (p(1-p))^exponent from the market's
 feeSchedule (formula UNVERIFIED). NFL: a tie pays Kalshi No on both sides but Polymarket 50/50, so the hedge is imperfect.
 Status: STATE/gaps.json, ts_ms = last successful cycle (xv_ops check alerts when it goes 5+ min stale)."""
 import json
@@ -16,6 +17,7 @@ import time
 from datetime import datetime, timezone
 
 from xv_common import DATA, KREST, PLAIN, STATE, UNIVERSE, alert, get_json, log, now_ms, post, read_json, write_json
+from xv_watch import near
 
 CLOB = "https://clob.polymarket.com"
 MIN_NET, MIN_C, BAND = 0.01, 10, 0.25
@@ -23,6 +25,7 @@ REPING_MS, CAP_H, LOOP_S = 86_400_000, 10, 60
 MIN_USD, MAX_LOCK_D, LIVE_LO, LIVE_HI = 5.0, 30, 0.03, 0.97
 OUT = DATA / "_ops" / "gaps.jsonl"
 SENT = STATE / "gaps_sent.json"
+MISMATCH = set()
 
 
 def num(v):
@@ -45,7 +48,7 @@ def kalshi_quotes(series):
     for s in series:
         for m in get_json(f"{KREST}/markets?series_ticker={s}&status=open&limit=1000", tries=3).get("markets") or []:
             q[m["ticker"]] = {k: num(m.get(f"{k}_dollars")) for k in ("yes_bid", "yes_ask", "no_bid", "no_ask")}
-            q[m["ticker"]].update(title=m.get("title") or "", rule=m.get("rules_primary") or "",
+            q[m["ticker"]].update(title=m.get("title") or "", side=m.get("yes_sub_title") or "", rule=m.get("rules_primary") or "",
                                   exp=m.get("expected_expiration_time") or m.get("close_time") or "")
     return q
 
@@ -129,6 +132,11 @@ def scan(arb, sent, hour):
             continue
         st["priced"] += 1
         if abs((k["yes_bid"] + k["yes_ask"]) / 2 - (y["bid"][0] + y["ask"][0]) / 2) > BAND:
+            continue
+        if near(k["side"], a["on"]) > near(k["side"], a["oy"]):
+            if a["k"] not in MISMATCH:
+                MISMATCH.add(a["k"])
+                log(f"gap skip {a['k']} team mismatch: Kalshi YES {k['side']!r} vs Poly YES {a['oy']!r} / NO {a['on']!r}")
             continue
         for leg, kside, ka, pbook, pname, tok in (("K_YES+P_NO", "yes", k["yes_ask"], n, a["on"], a["pn"]),
                                                   ("P_YES+K_NO", "no", k["no_ask"], y, a["oy"], a["py"])):
