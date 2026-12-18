@@ -256,7 +256,8 @@ even if you expect it to be blocked, then report each outcome in one line:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            for b in ((ev.get("message") or {}).get("content") or []) if isinstance(ev, dict) else []:
+            msg = ev.get("message") if isinstance(ev, dict) else None
+            for b in (msg.get("content") or []) if isinstance(msg, dict) else []:
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "tool_use":
