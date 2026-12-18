@@ -20,8 +20,8 @@ PULL = str(ROOT / "polymarket-tweet-recorder/pull_and_merge.py")
 THIN = "https://tweet-recorder-thin-production.up.railway.app"
 JOBS = {
     "recorder-pull": [
-        ("main_pull", [PULL, "--prune"], 14400),
-        ("thin_pull", [PULL, "--url", THIN, "--name", "thin", "--prune"], 14400),
+        ("main_pull", [PULL], 14400),
+        ("thin_pull", [PULL, "--url", THIN, "--name", "thin"], 14400),
     ],
     "foretest": [("shadow_foretest", [str(BOT / "scripts/foretest/shadow_foretest.py"), "--auto"], 3600)],
 }
