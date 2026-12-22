@@ -1,15 +1,20 @@
 """Shared helpers for the canonical builders.
 
-Two things live here because more than one builder needs them:
+Three things live here because more than one builder needs them:
   * path resolution (with an env override so a git worktree can point at the
     main checkout's gitignored _DataMetricPulls/)
   * winner-bracket price coverage, the invariant that broke silently in
     2026-01..2026-07 and produced an inverted backtest headline.
+  * paging through one market's trades on Data API v2. v1 was retired on
+    2026-11-02 (HTTP 410). Rows come back under the v1 column names, so the raw
+    archive and 04_build_prices keep one schema.
 """
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
+from urllib.parse import quote
 
 import pandas as pd
 
@@ -25,6 +30,33 @@ HANDLES = ["elonmusk", "realDonaldTrump"]
 # one price row. Below this the canonical layer is not fit for any backtest that
 # scores a model against the market-implied distribution.
 COVERAGE_FLOOR = 0.95
+
+TRADES_URL = "https://data-api.polymarket.com/v2/trades"
+TRADES_PAGE = 1000
+V1_NAMES = {
+    "proxy_wallet": "proxyWallet", "token_id": "asset", "condition_id": "conditionId",
+    "event_slug": "eventSlug", "outcome_index": "outcomeIndex",
+    "profile_image": "profileImage", "profile_image_optimized": "profileImageOptimized",
+    "transaction_hash": "transactionHash",
+}
+
+
+def trade_pages(condition_id: str, get, pause: float = 0.0):
+    """Yield every page of trades for one market, newest first. `get` is the
+    caller's url -> parsed JSON function, so each builder keeps its own retry
+    rules. v2 pages by cursor only, and a market that never traded is one empty
+    page. An unexpected body raises: a short pull must not look complete."""
+    url = f"{TRADES_URL}?condition={condition_id}&limit={TRADES_PAGE}"
+    cursor = None
+    while True:
+        body = get(f"{url}&cursor={quote(cursor, safe='')}" if cursor else url)
+        yield [{V1_NAMES.get(k, k): v for k, v in t.items()} for t in body["data"]]
+        last, cursor = cursor, body["pagination"]["next_cursor"]
+        if not cursor:
+            return
+        if cursor == last:
+            raise RuntimeError(f"cursor did not advance for {condition_id}")
+        time.sleep(pause)
 
 
 def normalize_bucket(s) -> str:

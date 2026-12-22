@@ -25,13 +25,13 @@ from pathlib import Path
 
 import pandas as pd
 
+from _canon import trade_pages
+
 ROOT = Path(__file__).resolve().parents[2]
 CANON = ROOT / "_DataMetricPulls" / "canonical"
 RAW_DIR = CANON / "_raw_imports" / "api_trades_v2"
 
 GAMMA = "https://gamma-api.polymarket.com"
-DATA_API = "https://data-api.polymarket.com/trades"
-PAGE_LIMIT = 500
 RATE_LIMIT_SEC = 0.5
 RETRY_STATUSES = {400, 429, 500, 502, 503, 504}
 MAX_RETRIES = 6
@@ -93,16 +93,7 @@ def extract_brackets(event: dict) -> list[dict]:
 
 
 def fetch_trades_paginated(condition_id: str) -> list[dict]:
-    out = []
-    offset = 0
-    while True:
-        page = _http_get(f"{DATA_API}?market={condition_id}&limit={PAGE_LIMIT}&offset={offset}")
-        if not isinstance(page, list): break
-        out.extend(page)
-        if len(page) < PAGE_LIMIT: break
-        offset += PAGE_LIMIT
-        time.sleep(RATE_LIMIT_SEC)
-    return out
+    return [t for page in trade_pages(condition_id, _http_get, RATE_LIMIT_SEC) for t in page]
 
 
 def recover_auction(slug: str) -> dict:

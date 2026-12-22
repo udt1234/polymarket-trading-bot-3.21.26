@@ -59,8 +59,8 @@ class CopytraderModule(BaseModule):
                 continue
             roi = r if roi is None else max(roi, r)
             for t in data.whale_trades(w, cfg["lookback_hours"]):
-                if t.get("conditionId"):
-                    active_conditions.add(t["conditionId"])
+                if t.get("condition_id"):
+                    active_conditions.add(t["condition_id"])
         if roi is None:
             log.info("copytrader: %d whale(s), none healthy (perf-gated)", len(whales))
             return []
