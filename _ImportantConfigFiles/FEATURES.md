@@ -37,7 +37,7 @@
 - Dynamic bracket detection from Gamma API
 
 ## Copy Trading Module (Phase 1 — paper, 2026-05-13)
-- Mirrors whale-wallet trades polled from `data-api.polymarket.com/trades` (default 30s)
+- Mirrors whale-wallet trades polled from `data-api.polymarket.com/v2/trades`, maker and taker fills (default 30s)
 - 4 hard caps: per-wallet exposure, per-trade size, daily-loss circuit, whale-perf gate
 - Staleness/drift gates + `(wallet_id, whale_trade_id)` dedupe; cold-start drop of stale trades
 - Wallet-scoped cost-basis (`copy_source_wallet`) for per-wallet P&L attribution
