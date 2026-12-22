@@ -62,12 +62,12 @@ def log(msg):
     print(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {msg}", flush=True)
 
 
-def get_json(url, tries=6):
+def get_json(url, tries=6, timeout=60):
     for i in range(tries):
         try:
             req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip", "Accept": "application/json",
                                                        "User-Agent": "xvenue-recorder/1.0"})
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 b = r.read()
                 if r.headers.get("Content-Encoding") == "gzip":
                     b = gzip.decompress(b)

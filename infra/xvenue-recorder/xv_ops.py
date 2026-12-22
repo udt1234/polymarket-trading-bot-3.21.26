@@ -429,6 +429,13 @@ def problems(now, st):
     for name, label in (("gaps", "Price-gap scanner"), ("copybot", "Copied-wallet trade watcher")):
         if now - (read_json(STATE / f"{name}.json", {}).get("ts_ms") or 0) > 300_000:
             probs[f"{name}:down"] = f"{label} is not running (no check-in for 5+ min)"
+    cb = read_json(STATE / "copybot.json", {})
+    bad = sorted(n for n, c in (cb.get("fail") or {}).items() if c >= 30)
+    if bad:
+        probs["copybot:wallets"] = (f"Copied-wallet trade watcher gets no answer for {len(bad)} of {cb['wallets']} "
+                                    f"wallets for 5+ min: {', '.join(bad)}")
+    if (cb.get("lag_s") or 0) > 60:
+        probs["copybot:late"] = f"Copied-wallet trades arrive {cb['lag_s']:.0f} seconds late (normal is about 10)"
     return probs
 
 

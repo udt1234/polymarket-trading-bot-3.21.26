@@ -41,10 +41,37 @@ SOCCER = ("KXEPLGAME", "KXSERIEAGAME")
 DRAW = re.compile(r"^Draw \((.+) vs\.? (.+)\)$")
 FED = {"C26": "50+ bps decrease", "C25": "25 bps decrease", "H0": "No change", "H25": "25 bps increase",
        "H26": "50+ bps increase"}
-WALLETS = {"cashy": "0x8f42ae0a01c0383c7ca8bd060b86a645ee74b88f", "Toncar16": "0x41583f2efc720b8e2682750fffb67f2806fece9f",
-           "apmt": "0x328dc4b82869856f3e1a1eae904e67957641f7a9", "groth": "0x71abe97b83eaba3f06cb04fd4d9a03ee37d2f015",
-           "cat-dog": "0x7056f248c5098cce2fb0a062cdd2ab0f8318c95c", "Hugewinner": "0xc8ec6d4cef5c5fe8409ef69303c37f05b678e8f1",
-           "xiaoxiongxiong": "0x478e6032636bb01439dc8390381a49a7955e0c83", "raw": "0xc8b9a30184244d427169cf62485dde6041b2b836"}
+# Copy-index paper list v2 (2026-12-21): the first 20 are the index, the last 8 are the reserve.
+WALLETS = {
+    "ethanaz": "0xf28e42d20e4826f2b10a24bc952001697947cab2",
+    "0xC905": "0xc905611985a8a4a63c98e1c66a8eeb88de84850b",
+    "Parkan312": "0xe8ca3f758c93f44f3ec210542ab78afb7c0bcccb",
+    "digitalnomad85": "0x300b4292912c123066a380a344b505b0f353f636",
+    "ScientificOctopus": "0xc6f8ddaba6a90c54f99f1b1461bae85a4dd17fa1",
+    "Jumperhq": "0xd4cfe5fe9def193dbfb19fe5b755800bb42e0e95",
+    "WxWxW": "0x75e28b207a7a286082e939838d6473921f3c2ed0",
+    "Luck7.7.7": "0x25467225154a9f11d7a6aaa7416de4fbddb45155",
+    "0x7875": "0x7875b62d93522284742de2bd49c2729ac477e0ef",
+    "asakku": "0xa750f5b7dafe7ffc9107ecf345b792a1c6c30d0f",
+    "reflected9890": "0x31f32370d87d914b6906ccdd5ed14154f66f0eac",
+    "bilbo-b": "0xace9509ff0e2ff142e730551c7e7009e5799f74a",
+    "Sylas": "0xbafa197f7eecfc2fd2fe348cb995bba6812402e0",
+    "Peepothers": "0xe2b624c48038d9e475145e9b952a2e144e63e854",
+    "PhilHawesLover": "0x6b3a549080f043f5ac2433a30e5ce154c7782841",
+    "jgcrm9up97bz": "0xc46e1b1753ef0adf35483e042cecc0b743679ed8",
+    "JFJ096": "0x4c334f90b67e6f71e0eb65122997ca1cf8ab38c9",
+    "YourAnimeGirl": "0xad703ba9fa7af1447bfcfe22522d052df64f4ccf",
+    "Dannyzz": "0x37e9c1ce48bc3a444fec7904a3b7eba9d5d3ab9f",
+    "meteophilia": "0x358bf4c992767dc606a1d7dff6a3d95dd5a43722",
+    "lthasd": "0x7d9f8a0a8d2568b92cbcb94d896bc1717eaf0c25",
+    "Bramius2": "0x6ffbcab9d52b216dffcf57678de935cd1af0f7f0",
+    "Gall1048596": "0x950666253d090e2a3f09df8613cf4b340d476182",
+    "BluntSpoon": "0xee9c87035c7a5c4e1b93c17d48233b803f6bc449",
+    "tycheStream": "0x193b76967952d0713c5912cb4a9be23c7806f6ec",
+    "letshope": "0xad9d1e784432b140e2b2d4093e54e3469d589dcf",
+    "EVsinceborn": "0xaba8aad8bc1409da4bcd6ef46de75cb164eeaead",
+    "phferrao": "0xb8c964699d8f31be44091886d79d9fa74ed0b92f",
+}
 
 
 def pslug(r):
@@ -96,12 +123,22 @@ def rows(url):
     return (r.get("data") or []) if isinstance(r, dict) else (r or [])
 
 
+def wallet_trades(wallet, start, **kw):
+    url, out, cur = f"{DATA_API}/trades?user={wallet}&taker_only=false&start={start}&limit=1000", [], ""
+    for _ in range(50):
+        d = get_json(url + (f"&cursor={cur}" if cur else ""), **kw)
+        out += d["data"]
+        cur = d["pagination"].get("next_cursor")
+        if not cur:
+            return out
+    raise RuntimeError(f"over 50 pages of trades for {wallet}")
+
+
 def copybot_cids():
-    cut, out = time.time() - 7 * 86400, set()
+    cut, out = int(time.time()) - 7 * 86400, set()
     for w in WALLETS.values():
-        out |= {x.get("condition_id") or x.get("conditionId") for x in rows(f"{DATA_API}/trades?user={w}&limit=100")
-                if float(x.get("timestamp") or 0) >= cut}
-        out |= {x.get("condition_id") or x.get("conditionId") for x in rows(f"{DATA_API}/positions?user={w}")}
+        out |= {x.get("condition_id") for x in wallet_trades(w, cut)}
+        out |= {x.get("condition_id") or x.get("conditionId") for x in rows(f"{DATA_API}/positions?user={w}&limit=1000")}
     out.discard(None)
     return out
 
