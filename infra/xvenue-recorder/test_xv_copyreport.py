@@ -1,4 +1,7 @@
+import hashlib
 import json
+import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -52,6 +55,7 @@ def test_dedupe_last_row_wins_and_bad_line_counted(tmp_path):
         f.write('{"id": "torn\n')
     rows, info = cr.load(tmp_path, "index20")
     assert [q["pnl_gross"] for q in rows] == [7.0]
+    assert info.pop("sha256") != "missing"
     assert info == {"lines": 3, "rows": 1, "superseded": 1, "bad": 1}
 
 
@@ -171,6 +175,35 @@ def test_c_fails_under_100_events(tmp_path):
     assert d["passed"] == {"a": True, "b": True, "c": False} and d["verdict"] == "NO EDGE SHOWN"
 
 
+def test_c_ignores_condition_id_fallbacks(tmp_path):
+    write(tmp_path, "index20", [pos(i, 2.0, event=f"c{i}") for i in range(120)])
+    write(tmp_path, "coinflip", [pos(i, -1.0, event=f"c{i}", arm="coinflip") for i in range(120)])
+    d = build(tmp_path, now=cr.CAP_T + 100)
+    assert (d["n"], d["events"], d["fallback"]) == (120, 0, 120)
+    assert d["passed"] == {"a": True, "b": True, "c": False} and d["a"]["dropped"] == 0
+    assert "not counted: 120)" in cr.render(d)
+
+
+def test_c_counts_only_real_slugs_in_a_mixed_ledger(tmp_path):
+    book(tmp_path, lambda i: 2.0, events=99)
+    write(tmp_path, "index20", [pos(i, 2.0, event=f"c{i}", settled_t=T0 + 100) for i in range(500, 530)])
+    d = build(tmp_path)
+    assert d["final"] and (d["events"], d["fallback"]) == (99, 30) and not d["passed"]["c"]
+    assert d["arms"]["index20"]["events"] == 99
+
+
+def test_header_has_code_and_ledger_hashes(tmp_path):
+    write(tmp_path, "index20", [pos(1, 1.0), pos(1, 2.0)])
+    text = cr.render(build(tmp_path))
+    header = text.split("Concentration")[0]
+    code = hashlib.sha256(Path(cr.__file__).read_bytes()).hexdigest()[:12]
+    ledger = hashlib.sha256((tmp_path / "ledger_index20.jsonl").read_bytes()).hexdigest()[:12]
+    assert f"xv_copyreport.py sha256 {code}" in header
+    assert f"ledger_index20.jsonl: sha256 {ledger}, rows 1, lines 2" in header
+    assert "ledger_coinflip.jsonl: sha256 missing, rows 0" in header
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["ledger_index20.jsonl"]
+
+
 def test_b_fails_when_coinflip_does_as_well(tmp_path):
     passing(tmp_path, coin=2.0)
     d = build(tmp_path)
@@ -212,6 +245,37 @@ def test_summary_line_comes_from_deduped_ledger_rows(tmp_path):
     text, errors = summary(tmp_path, [pos(1, 9.0), pos(1, 2.0)])
     assert errors == 0 and "PRELIMINARY concentration index20: top wallet naa, stake share 100.00%" in text
     assert "ROI +10.00% with, n/a without" in text and "concentration coinflip" not in text
+
+
+def settled_engine(tmp_path, items):
+    e = cp.Engine(data=tmp_path / "d", state=tmp_path / "s", fetch=None, clock=lambda: NOW, send=None,
+                  arms={"index20": {A}})
+    write(e.paper, "index20", items)
+    e.stat("index20", False)["settled"] = 400
+    return e
+
+
+def test_summary_count_is_the_gate_count_not_the_state_counter(tmp_path):
+    e = settled_engine(tmp_path, [pos(1), pos(1), pos(2), pos(3, truncated=True), pos(4, counted=False), miss(5, 0.1)])
+    text = e.summary_text()
+    assert "settled 2 of 375 needed" in text and "PRELIMINARY index20:" in text and "(PRELIMINARY)" in text
+
+
+def test_summary_count_is_na_when_ledger_read_fails(tmp_path):
+    e = settled_engine(tmp_path, [])
+    (e.paper / "ledger_index20.jsonl").unlink()
+    (e.paper / "ledger_index20.jsonl").mkdir()
+    text = e.summary_text()
+    assert "settled n/a of 375 needed" in text and "PRELIMINARY index20:" in text and e.errors == 1
+
+
+def test_summary_survives_a_failed_report_import(tmp_path, monkeypatch):
+    e = settled_engine(tmp_path, [pos(1)])
+    monkeypatch.setitem(sys.modules, "xv_copyreport", None)
+    text = e.summary_text()
+    assert "• PRELIMINARY index20: signals 0" in text and "settled n/a of 375 needed" in text
+    assert "concentration" not in text and e.errors == 1
+    assert "xv_copyreport" not in vars(cp)
 
 
 def test_gate_size_matches_engine():

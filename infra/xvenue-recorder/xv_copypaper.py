@@ -8,7 +8,6 @@ import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import xv_copyreport
 from xv_common import DATA, STATE, get_json, log, read_json, slack, write_json
 from xv_watch import WALLETS
 
@@ -677,27 +676,29 @@ class Engine:
             log(f"copypaper bench {key} n={n} mean_m1h={total / sh:.4f}")
 
     def summary_text(self):
-        short = any(self.stat(a, False)["settled"] < TARGET_N for a in self.arms)
+        counts, concentration = {}, []
+        try:
+            import xv_copyreport
+            counts, concentration = xv_copyreport.summary_parts(self.paper, self.arms, self.clock())
+        except Exception as e:
+            self.error("summary concentration", e)
+        short = any(counts.get(a, 0) < TARGET_N for a in self.arms)
         lines = [f"Copy paper test daily summary{' (PRELIMINARY)' if short else ''}. Simulation only, no orders placed."]
         for arm in self.arms:
             s = self.stat(arm, False)
-            tag = "PRELIMINARY " if s["settled"] < TARGET_N else ""
+            tag = "PRELIMINARY " if counts.get(arm, 0) < TARGET_N else ""
             rate = f"{100 * s['fills'] / s['orders']:.0f}%" if s["orders"] else "n/a"
             mark = f"{100 * s['m1h_wsum'] / s['m1h_sh']:+.2f}c/share" if s["m1h_sh"] else "n/a"
             post = f"{100 * s['p1h_wsum'] / s['p1h_sh']:+.2f}c/share" if s["p1h_sh"] else "n/a"
             lines.append(f"• {tag}{arm}: signals {s['signals']}, orders {s['orders']}, fills {s['fills']} (dust {s['dust']}), "
-                         f"fill rate {rate}, settled {s['settled']} of {TARGET_N} needed, 1h touch markout on fills {mark} "
+                         f"fill rate {rate}, settled {counts.get(arm, 'n/a')} of {TARGET_N} needed, 1h touch markout on fills {mark} "
                          f"(n={s['m1h_n']}), 1h from post on all orders {post} (n={s['p1h_n']}), "
                          f"benched wallets {sum(k.startswith(arm + '|') for k in self.bench)}")
         if "random20" in self.arms and "index20" in self.arms:
             n = len(self.arms["random20"] & self.arms["index20"])
             lines.append(f"random20 is one random draw that shares {n} wallets with index20: a labeled comparison, "
                          "not a significance test.")
-        try:
-            lines += xv_copyreport.summary_lines(self.paper, self.arms, self.clock())
-        except Exception as e:
-            self.error("summary concentration", e)
-        return "\n".join(lines)
+        return "\n".join(lines + concentration)
 
     def summary(self):
         now = dt.datetime.fromtimestamp(self.clock(), UTC)

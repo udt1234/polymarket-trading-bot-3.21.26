@@ -1,5 +1,6 @@
 import argparse
 import datetime as dt
+import hashlib
 import json
 import sys
 import time
@@ -21,19 +22,22 @@ HORIZON_KEYS = ("m1m", "m5m", "m1h")
 
 def load(paper, arm, shadow=False):
     path = Path(paper) / f"ledger_{arm}{'_shadow' if shadow else ''}.jsonl"
-    rows, lines, bad = {}, 0, 0
+    rows, lines, bad, sha = {}, 0, 0, None
     if path.exists():
-        with open(path, encoding="utf-8", errors="replace") as f:
+        sha = hashlib.sha256()
+        with open(path, "rb") as f:
             for line in f:
+                sha.update(line)
                 if not line.strip():
                     continue
                 lines += 1
                 try:
-                    q = json.loads(line)
+                    q = json.loads(line.decode("utf-8", errors="replace"))
                     rows[q["id"]] = {k: v for k, v in q.items() if k not in HEAVY}
                 except (ValueError, KeyError, TypeError, AttributeError):
                     bad += 1
-    return list(rows.values()), {"lines": lines, "rows": len(rows), "superseded": lines - bad - len(rows), "bad": bad}
+    return list(rows.values()), {"lines": lines, "rows": len(rows), "superseded": lines - bad - len(rows), "bad": bad,
+                                "sha256": sha.hexdigest()[:12] if sha else "missing"}
 
 
 def flagged(q):
@@ -67,6 +71,14 @@ def evaluation(index_rows, now):
     if len(ps) >= N_GATE and ps[N_GATE - 1]["settled_t"] <= now:
         return ps[N_GATE - 1]["settled_t"], True
     return (CAP_T, True) if now >= CAP_T else (now, False)
+
+
+def slug_events(ps):
+    return len({q["event"] for q in ps if q["event"] != q["cid"]})
+
+
+def fallbacks(ps):
+    return sum(q["event"] == q["cid"] for q in ps)
 
 
 def terms(ps):
@@ -183,7 +195,7 @@ def reported(rows, cut):
     marks, zero = markouts(ps, live)
     exits = [q for q in rows if q["kind"] == "exit" and q["post_t"] <= cut]
     fills = sum(bool(q["counted"]) for q in live)
-    return {"n": len(ps), "events": len({q["event"] for q in ps}), "roi": roi(ps), "pnl": sum(q["pnl_gross"] for q in ps),
+    return {"n": len(ps), "events": slug_events(ps), "roi": roi(ps), "pnl": sum(q["pnl_gross"] for q in ps),
             "staked": sum(map(staked, ps)), "orders": len(live), "fills": fills, "fill_rate": ratio(fills, len(live)),
             "excluded_sweep_failed": sum(bool(q.get("sweep_failed")) for q in done),
             "excluded_truncated": sum(bool(q.get("truncated")) for q in done),
@@ -192,7 +204,7 @@ def reported(rows, cut):
             "exit_truncated": sum(bool(q.get("truncated")) for q in exits),
             "cancel_n": len(cancel), "cancel_pnl": sum(q["pnl_gross"] for q in cancel),
             "f13": over_min(rows, cut), "markouts": marks, "zero_bid": zero, "wallets": wallet_table(ps),
-            "event_is_cid": sum(q["event"] == q["cid"] for q in ps)}
+            "event_is_cid": fallbacks(ps)}
 
 
 def build(paper, arms, now):
@@ -210,7 +222,8 @@ def build(paper, arms, now):
     rest = [(roi(without(index, w)), w) for w in table]
     low = min(((r, w) for r, w in rest if r is not None), default=None)
     out = {"now": now, "cut": cut, "final": final, "files": files, "n": len(index),
-           "events": len({q["event"] for q in index}), "roi": roi(index), "coin_roi": roi(coin), "coin_n": len(coin),
+           "events": slug_events(index), "fallback": fallbacks(index), "roi": roi(index), "coin_roi": roi(coin),
+           "coin_n": len(coin), "code_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12],
            "adverse": adv, "verdict": None, "one_wallet": False,
            "arms": {arm: reported(rows, cut) for arm, rows in main.items()},
            "shadow": {arm: reported(rows, cut) for arm, rows in shadow.items() if rows},
@@ -292,12 +305,17 @@ def render(d):
                  f"(a) index20 ROI {pct(d['roi'])}, {ci(d['a'])}: {'met' if d['passed']['a'] else 'not met'}",
                  f"(b) index20 {pct(d['roi'])} minus coinflip {pct(d['coin_roi'])}, {ci(d['b'])}: "
                  f"{'met' if d['passed']['b'] else 'not met'}",
-                 f"(c) distinct events {d['events']} of {MIN_EVENTS}: {'met' if d['passed']['c'] else 'not met'}",
+                 f"(c) distinct events {d['events']} of {MIN_EVENTS}: {'met' if d['passed']['c'] else 'not met'} "
+                 f"(positions fallen back to condition_id, not counted: {d['fallback']})",
                  f"Settled counted positions {d['n']} of {N_GATE}"]
     else:
         lines = [f"PRELIMINARY. No verdict before the evaluation point ({N_GATE} index20 positions or {iso(CAP_T)}).",
                  f"Rows through {iso(d['cut'])}. index20 positions {d['n']} of {N_GATE}, events {d['events']}, "
-                 f"coinflip positions {d['coin_n']}"]
+                 f"coinflip positions {d['coin_n']}",
+                 f"index20 positions fallen back to condition_id, not counted as events: {d['fallback']}"]
+    lines += [f"xv_copyreport.py sha256 {d['code_sha256']}"]
+    lines += [f"{n}.jsonl: sha256 {f['sha256']}, rows {f['rows']}, lines {f['lines']}, superseded {f['superseded']}, "
+              f"unreadable {f['bad']}" for n, f in ((f"ledger_{k}", v) for k, v in d["files"].items())]
     lines += ["", "Concentration (reporting only, not gating)"]
     if not d["top"]:
         lines.append("no settled counted position in any arm")
@@ -323,24 +341,22 @@ def render(d):
     for arm, r in d["shadow"].items():
         lines += arm_lines(arm + " shadow", r)
     lines += arm_lines("index20 main plus shadow", d["combined"])
-    lines += ["", "Ledger files"]
-    lines += [f"{n}: lines {f['lines']}, rows {f['rows']}, superseded {f['superseded']}, unreadable {f['bad']}"
-              for n, f in d["files"].items()]
     return "\n".join(lines)
 
 
-def summary_lines(paper, arms, now):
+def summary_parts(paper, arms, now):
     rows = {arm: load(paper, arm)[0] for arm in arms}
     cut = evaluation(rows[GATE] if GATE in rows else load(paper, GATE)[0], now)[0]
-    out = []
+    counts, out = {}, []
     for arm in arms:
         ps = positions(rows[arm], cut)
+        counts[arm] = len(ps)
         if not ps:
             continue
         r = wallet_report(ps, top_wallet(wallet_table(ps)))
         out.append(f"• PRELIMINARY concentration {arm}: top wallet {r['name']}, stake share {pct(r['stake_share'], '')}, "
                    f"pnl share {pct(r['pnl_share'], '')}, ROI {pct(r['roi'])} with, {pct(r['roi_without'])} without")
-    return out
+    return counts, out
 
 
 def main():
