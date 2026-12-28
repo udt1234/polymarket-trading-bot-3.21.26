@@ -4,8 +4,8 @@ data-api. Replaces api_trades_v2-derived raw with API ground truth.
 
 For each auction in canonical/auctions:
   For each bracket in bracket_condition_ids:
-    Page through data-api.polymarket.com/trades?market=<conditionId>
-    until exhausted (offset pagination).
+    Page through data-api.polymarket.com/v2/trades?condition=<conditionId>
+    until exhausted (cursor pagination).
 
 Output:
   canonical/_raw_imports/api_trades/{auction_slug}.parquet
@@ -29,47 +29,38 @@ from pathlib import Path
 
 import pandas as pd
 
+from _canon import trade_pages
+
 ROOT = Path(__file__).resolve().parents[2]
 CANON = ROOT / "_DataMetricPulls" / "canonical"
 OUT_DIR = CANON / "_raw_imports" / "api_trades"
 
-API_BASE = "https://data-api.polymarket.com/trades"
-PAGE_LIMIT = 500
 RATE_LIMIT_SEC = 0.5
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 MAX_RETRIES = 4
 
 
-def fetch_trades(condition_id: str, limit: int = PAGE_LIMIT) -> list[dict]:
+def _http_get(url: str):
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (canonical-builder)"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code in RETRY_STATUSES and attempt < MAX_RETRIES:
+                time.sleep(2 ** attempt)
+                continue
+            raise
+        except Exception:
+            if attempt < MAX_RETRIES:
+                time.sleep(2 ** attempt)
+                continue
+            raise
+
+
+def fetch_trades(condition_id: str) -> list[dict]:
     """Page through every trade for a market, return list of dicts."""
-    all_trades = []
-    offset = 0
-    while True:
-        url = f"{API_BASE}?market={condition_id}&limit={limit}&offset={offset}"
-        for attempt in range(MAX_RETRIES + 1):
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (canonical-builder)"})
-                with urllib.request.urlopen(req, timeout=30) as r:
-                    page = json.loads(r.read())
-                break
-            except urllib.error.HTTPError as e:
-                if e.code in RETRY_STATUSES and attempt < MAX_RETRIES:
-                    time.sleep(2 ** attempt)
-                    continue
-                raise
-            except Exception:
-                if attempt < MAX_RETRIES:
-                    time.sleep(2 ** attempt)
-                    continue
-                raise
-        if not isinstance(page, list):
-            break
-        all_trades.extend(page)
-        if len(page) < limit:
-            break
-        offset += limit
-        time.sleep(RATE_LIMIT_SEC)
-    return all_trades
+    return [t for page in trade_pages(condition_id, _http_get, RATE_LIMIT_SEC) for t in page]
 
 
 def process_auction(handle: str, auction_row: pd.Series, force: bool = False) -> dict:

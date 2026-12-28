@@ -6,7 +6,7 @@ Pipeline:
   2. Filter to Elon + Trump slug patterns
   3. For each event, extract bracket list with conditionId + token_ids from
      event.markets (Gamma authoritative source)
-  4. For each bracket conditionId, pull all trades from data-api /trades
+  4. For each bracket conditionId, pull all trades from data-api /v2/trades
   5. Save one parquet per auction at canonical/_raw_imports/api_trades_v2/
 
 Output: clean per-auction trade files ready for 03/04 builders.
@@ -25,14 +25,14 @@ from pathlib import Path
 
 import pandas as pd
 
+from _canon import trade_pages
+
 ROOT = Path(__file__).resolve().parents[2]
 CANON = ROOT / "_DataMetricPulls" / "canonical"
 OUT_DIR = CANON / "_raw_imports" / "api_trades_v2"
 EVENTS_CACHE = CANON / "_gamma_cache" / "tweet_markets_events.json"
 
 GAMMA = "https://gamma-api.polymarket.com"
-DATA_API = "https://data-api.polymarket.com/trades"
-PAGE_LIMIT = 500
 RATE_LIMIT_SEC = 0.5
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 MAX_RETRIES = 4
@@ -123,16 +123,7 @@ def extract_brackets(event: dict) -> list[dict]:
 
 def fetch_trades_paginated(condition_id: str) -> list[dict]:
     """Page through ALL trades for one market via data-api."""
-    out = []
-    offset = 0
-    while True:
-        page = _http_get(f"{DATA_API}?market={condition_id}&limit={PAGE_LIMIT}&offset={offset}")
-        if not isinstance(page, list): break
-        out.extend(page)
-        if len(page) < PAGE_LIMIT: break
-        offset += PAGE_LIMIT
-        time.sleep(RATE_LIMIT_SEC)
-    return out
+    return [t for page in trade_pages(condition_id, _http_get, RATE_LIMIT_SEC) for t in page]
 
 
 def process_event(handle: str, event: dict, force: bool = False) -> dict:

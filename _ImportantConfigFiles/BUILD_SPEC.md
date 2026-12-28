@@ -103,7 +103,7 @@ Supabase is the shared notebook. Every process reads/writes rows there; no proce
 - **CLOB trading**: clob.polymarket.com via py_clob_client (signed orders).
 - **CLOB WebSocket**: wss://ws-subscriptions-clob.polymarket.com/ws/market. Full book snapshots, top-of-book changes, trades. At most 150 token IDs per connection; use multiple connections. (5 WS connections per IP max.)
 - **Gamma**: gamma-api.polymarket.com (public). Discovery + live bid/ask/spread.
-- **data-api**: data-api.polymarket.com (public). /positions, /value, /trades, /activity. Copy-trading + real wallet positions.
+- **data-api**: data-api.polymarket.com/v2 (public; v1 retired November 2, 2026). /positions, /value, /trades, /activity. Copy-trading + real wallet positions.
 - **xTracker**: xtracker.polymarket.com (public). Fallback count source + auction discovery.
 - **On-chain (Polygon)**: settlement confirmations + redeeming winnings, via a Polygon RPC.
 
@@ -130,7 +130,7 @@ Supabase is the shared notebook. Every process reads/writes rows there; no proce
 - Add a per-connection stall watchdog (a half-open socket looks alive but captures nothing).
 
 ## C6. Copy-trade / whale feed
-- Poll `GET data-api.polymarket.com/trades?user=0xWHALE` every ~2s (no stream for a third-party wallet). Each trade: proxyWallet, side, size, price, timestamp, condition id.
+- Poll `GET data-api.polymarket.com/v2/trades?user=0xWHALE&taker_only=false&start=<now minus lookback>` every ~2s (no stream for a third-party wallet). `start` must move on each poll: an unchanged URL reads a CDN copy up to 5 minutes old. Each trade: proxy_wallet, side, size, price, timestamp, condition_id.
 - Portfolio/perf via /positions?user=, /value?user=, /activity?user=.
 - Ignore "magic" 0-cent, 100%-win wallets (Polymarket's own NegRisk infrastructure, PnL zero).
 
@@ -351,7 +351,7 @@ Read-only web terminal to watch everything in real time. NEVER places orders. Ne
   - V2 Negative Risk Exchange: `0xe2222d279d744050d28e00520010520000310F59`
   - pUSD token: `0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB`
   - Conditional Tokens Framework (CTF): `0x4D97DCd97eC945f40cF65F87097ACe5EA0476045`
-- **Endpoints**: clob.polymarket.com; wss://ws-subscriptions-clob.polymarket.com/ws/market; gamma-api.polymarket.com (/events?tag_id=972, /series?slug=elon-tweets-48h); data-api.polymarket.com (/trades, /positions, /value, /activity); xtracker.polymarket.com.
+- **Endpoints**: clob.polymarket.com; wss://ws-subscriptions-clob.polymarket.com/ws/market; gamma-api.polymarket.com (/events?tag_id=972, /series?slug=elon-tweets-48h); data-api.polymarket.com/v2 (/trades, /positions, /value, /activity); xtracker.polymarket.com.
 - **Constants**: Elon user id 44196397; Gamma tag 972 (Tweet Markets), 282 (Elon); Supabase ref xdonwowgqvmtrduikaon; Polygon chain id 137. Wallets: BOT `0xD0f99f553bC376E8b86246295d679dC86334d400` (POLYMARKET_* env); MANUAL `0x2eEF3A...8eAca` (POLY_MANUAL_* env).
 
 ## K. External-AI QA outcomes (2026-07-03)

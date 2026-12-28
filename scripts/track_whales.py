@@ -21,14 +21,14 @@ import httpx  # noqa: E402
 from api.dependencies import get_supabase  # noqa: E402
 from api.modules.shared import whale_registry  # noqa: E402
 
-DATA = "https://data-api.polymarket.com"
+DATA = "https://data-api.polymarket.com/v2"
 
 
 def _activity(wallet: str, limit: int = 300) -> list[dict]:
     try:
         r = httpx.get(f"{DATA}/activity", params={"user": wallet, "limit": limit}, timeout=30)
         r.raise_for_status()
-        return r.json() or []
+        return r.json()["data"]
     except Exception:
         return []
 
@@ -36,8 +36,7 @@ def _activity(wallet: str, limit: int = 300) -> list[dict]:
 def _value(wallet: str) -> float | None:
     try:
         r = httpx.get(f"{DATA}/value", params={"user": wallet}, timeout=20)
-        d = r.json() or []
-        return float(d[0]["value"]) if d else None
+        return float(r.json()["data"]["value"])
     except Exception:
         return None
 
@@ -54,7 +53,7 @@ def classify(acts: list[dict]) -> str:
     # both-sided-ness: same market traded BUY and SELL
     by_mkt = {}
     for a in trades:
-        m = a.get("conditionId") or a.get("market") or ""
+        m = a.get("condition_id") or ""
         by_mkt.setdefault(m, set()).add(a.get("side"))
     two_sided = sum(1 for s in by_mkt.values() if len(s) >= 2)
     distinct_mkts = len(by_mkt)
@@ -85,7 +84,7 @@ def track_one(sb, wallet: str, meta: dict) -> int:
         price = a.get("price"); size = a.get("size")
         rows.append({
             "wallet": wallet, "archetype": archetype,
-            "market_id": a.get("conditionId") or a.get("market"),
+            "market_id": a.get("condition_id"),
             "title": (a.get("title") or "")[:120], "side": a.get("side"),
             "outcome": a.get("outcome"),
             "price": float(price) if price is not None else None,
@@ -111,7 +110,7 @@ def track_one(sb, wallet: str, meta: dict) -> int:
     except Exception:
         pass
     # write back an auto-classification if the registry entry had none
-    if not meta.get("archetype"):
+    if acts and not meta.get("archetype"):
         whale_registry.add(wallet, archetype, meta.get("label", ""), "auto")
     return archetype, len(rows), inserted
 

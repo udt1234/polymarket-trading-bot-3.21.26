@@ -47,11 +47,10 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _canon import CANON, HANDLES, RAW_DIR, load_partitioned, normalize_bucket  # noqa: E402
+from _canon import CANON, HANDLES, RAW_DIR, load_partitioned, normalize_bucket, trade_pages  # noqa: E402
 
 GAMMA = "https://gamma-api.polymarket.com"
-DATA_API = "https://data-api.polymarket.com/trades"
-PAGE_LIMIT = 500
+V1_PAGE = 500  # page size of the v1 pulls that wrote the archive
 RATE_LIMIT_SEC = 0.1  # global floor between API calls, enforced across workers
 DEFAULT_WORKERS = 6
 RETRY_STATUSES = {429, 500, 502, 503, 504}
@@ -145,21 +144,12 @@ def fetch_all_trades(condition_id: str) -> tuple[list[dict], bool]:
     """Page to exhaustion. Returns (trades, complete). complete=False means the
     pull stopped early, so the caller must not treat the count as authoritative."""
     out: list[dict] = []
-    offset = 0
-    while True:
-        try:
-            page = http_get(f"{DATA_API}?market={condition_id}&limit={PAGE_LIMIT}&offset={offset}")
-        except urllib.error.HTTPError as e:
-            # 400 = this market never traded on data-api. That is an answer, not a failure.
-            return (out, e.code == 400)
-        except Exception:
-            return (out, False)
-        if not isinstance(page, list):
-            return (out, False)
-        out.extend(page)
-        if len(page) < PAGE_LIMIT:
-            return (out, True)
-        offset += PAGE_LIMIT
+    try:
+        for page in trade_pages(condition_id, http_get):
+            out.extend(page)
+    except Exception:
+        return (out, False)
+    return (out, True)
 
 
 def trades_to_frame(trades: list[dict], br: dict, handle: str, template: pd.DataFrame) -> pd.DataFrame:
@@ -206,7 +196,7 @@ def repair_auction(slug: str, handle: str, refresh_gamma: bool, dry_run: bool) -
         have = counts.get(br["cid"], 0)
         if have == 0:
             todo.append((br, have, "absent"))
-        elif have % PAGE_LIMIT == 0:
+        elif have % V1_PAGE == 0:
             # a complete pull ends on a short page, so an exact page multiple is
             # almost always a truncated pull. Verify against the API.
             todo.append((br, have, "suspect_truncated"))

@@ -59,8 +59,8 @@ class MirrorTraderModule(BaseModule):
         picks: dict[tuple, dict] = {}
         for w, roi in active:
             for t in whales.whale_buys(w, cfg["lookback_hours"]):
-                cid = t.get("conditionId")
-                asset = t.get("asset")
+                cid = t.get("condition_id")
+                asset = t.get("token_id")
                 price = float(t.get("price") or 0)
                 if not cid or not asset or price <= 0 or price > cfg["max_price"]:
                     continue

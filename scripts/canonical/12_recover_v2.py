@@ -4,7 +4,7 @@ Recovery v2 — simpler, faster, with sane backoff.
 For each demoted auction:
   1. Fresh Gamma /events?slug=<slug>
   2. Diff brackets vs existing parquet
-  3. For each missing bracket: pull /trades with SHORT retry (3 tries, 1s/2s/4s)
+  3. For each missing bracket: pull /v2/trades with SHORT retry (3 tries, 1s/2s/4s)
   4. Skip silently on persistent failure (don't burn time)
 
 Faster than v11 because:
@@ -24,13 +24,13 @@ from pathlib import Path
 
 import pandas as pd
 
+from _canon import trade_pages
+
 ROOT = Path(__file__).resolve().parents[2]
 CANON = ROOT / "_DataMetricPulls" / "canonical"
 RAW_DIR = CANON / "_raw_imports" / "api_trades_v2"
 
 GAMMA = "https://gamma-api.polymarket.com"
-DATA_API = "https://data-api.polymarket.com/trades"
-PAGE_LIMIT = 500
 RATE_LIMIT_SEC = 0.15
 RETRY_STATUSES = {429, 500, 502, 503, 504}  # NOT 400 — 400 is permanent
 MAX_RETRIES = 3
@@ -53,21 +53,7 @@ def _http_get(url: str, timeout: int = 20):
 
 
 def fetch_trades_paginated(condition_id: str) -> list[dict]:
-    out, offset = [], 0
-    while True:
-        try:
-            page = _http_get(f"{DATA_API}?market={condition_id}&limit={PAGE_LIMIT}&offset={offset}")
-        except urllib.error.HTTPError as e:
-            if e.code == 400:
-                # 400 = market never traded on data-api. Skip cleanly.
-                return out
-            raise
-        if not isinstance(page, list): break
-        out.extend(page)
-        if len(page) < PAGE_LIMIT: break
-        offset += PAGE_LIMIT
-        time.sleep(RATE_LIMIT_SEC)
-    return out
+    return [t for page in trade_pages(condition_id, _http_get, RATE_LIMIT_SEC) for t in page]
 
 
 def extract_brackets(event: dict) -> list[dict]:
