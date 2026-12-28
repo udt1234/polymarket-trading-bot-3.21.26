@@ -48,15 +48,38 @@ def test_reads_still_retry(monkeypatch, no_sleep):
     assert len(client.calls) == 2
 
 
-def test_orders_are_gtd_with_min_horizon(monkeypatch):
+def test_orders_are_gtd_with_requested_lifetime_plus_buffer(monkeypatch):
     client = Client()
     monkeypatch.setattr(clob, "get_clob_client", lambda: client)
-    before = clob.time.time()
+    now = clob.time.time()
     clob.place_post_only("tok", "BUY", 0.5, 10, expires_in_s=300)
     kw = client.calls[0]
     assert kw["post_only"] is True
-    assert kw["expiration"] >= before + clob.GTD_MIN_HORIZON_S + 300
-    assert kw["expiration"] <= clob.time.time() + clob.GTD_MIN_HORIZON_S + clob.GTD_BUFFER_S + 300 + 1
+    assert now + 330 - 1 <= kw["expiration"] <= clob.time.time() + 330 + 1
+
+
+def test_short_lifetime_floors_at_sdk_minimum(monkeypatch):
+    client = Client()
+    monkeypatch.setattr(clob, "get_clob_client", lambda: client)
+    now = clob.time.time()
+    clob.place_post_only("tok", "BUY", 0.5, 10, expires_in_s=0)
+    exp = client.calls[0]["expiration"]
+    assert now + 210 - 1 <= exp <= clob.time.time() + 210 + 1
+
+
+def test_cancel_is_retried_on_503(monkeypatch, no_sleep):
+    client = Client()
+    calls = []
+
+    def flaky(order_id):
+        calls.append(order_id)
+        if len(calls) == 1:
+            raise Http503()
+        return {"canceled": [order_id]}
+    client.cancel_order = flaky
+    monkeypatch.setattr(clob, "get_clob_client", lambda: client)
+    assert clob.cancel_order("0xabc") == {"canceled": ["0xabc"]}
+    assert len(calls) == 2
 
 
 def test_fee_rate_parsed(monkeypatch):

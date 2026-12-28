@@ -138,9 +138,9 @@ def _dump(model) -> dict:
 
 
 def _gtd_expiration(lifetime_s: int) -> int:
-    """GTD expiry: at least the SDK's 3-minute floor plus a skew buffer, plus the
-    requested lifetime. Every order is GTD; none is GTC."""
-    return int(time.time()) + GTD_MIN_HORIZON_S + GTD_BUFFER_S + max(int(lifetime_s), 0)
+    """GTD expiry = now + max(requested lifetime, SDK 3-minute floor) + skew buffer.
+    Every order is GTD; none is GTC."""
+    return int(time.time()) + max(int(lifetime_s), GTD_MIN_HORIZON_S) + GTD_BUFFER_S
 
 
 def place_post_only(token_id: str, side: str, price: float, size: float,
@@ -175,22 +175,22 @@ def post_signed(signed_orders: list) -> list[dict]:
 
 
 def cancel_order(order_id: str) -> dict:
-    return _dump(get_clob_client().cancel_order(order_id=order_id))
+    return _dump(_with_backoff(get_clob_client().cancel_order, order_id=order_id))
 
 
 def cancel_orders(order_ids: list[str]) -> dict:
-    return _dump(get_clob_client().cancel_orders(order_ids=order_ids))
+    return _dump(_with_backoff(get_clob_client().cancel_orders, order_ids=order_ids))
 
 
 def cancel_market(asset_id: str = "", market: str = "") -> dict:
     """Batch-cancel all our resting orders in one market - the hot path's
     single cancel call (E7)."""
-    return _dump(get_clob_client().cancel_market_orders(
-        market=market or None, token_id=asset_id or None))
+    return _dump(_with_backoff(get_clob_client().cancel_market_orders,
+                               market=market or None, token_id=asset_id or None))
 
 
 def cancel_all() -> dict:
-    return _dump(get_clob_client().cancel_all())
+    return _dump(_with_backoff(get_clob_client().cancel_all))
 
 
 def get_open_orders(asset_id: str | None = None) -> list[dict]:
