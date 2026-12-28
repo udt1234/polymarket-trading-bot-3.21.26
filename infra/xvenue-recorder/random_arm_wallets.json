@@ -1,0 +1,31 @@
+{
+ "frozen": "never redraw",
+ "seed": 20261222,
+ "rule": "pool of copy_index random_arm.json, keep wallets with a fill in [2026-12-14, 2026-12-21) UTC, sort, numpy default_rng(seed).choice(20, replace=False)",
+ "source": "_DataMetricPulls/pacing_backtest/copy_index/results/paper_roster_a/random_arm.json",
+ "source_sha256": "a9570b2380add71a524ad5ba75c756da3aa219a6007f0d8f38e5a9ad3dbafbb5",
+ "pool_size": 209,
+ "active_pool_size": 187,
+ "wallets": {
+  "rnd_0x08e3b589": "0x08e3b589ca3f1e81f7d6fa1c6e01f62b71e5b53d",
+  "rnd_0x0fe50ebc": "0x0fe50ebcaeb2a5bdbe6a2d65290b4e6fa16891aa",
+  "rnd_0x358bf4c9": "0x358bf4c992767dc606a1d7dff6a3d95dd5a43722",
+  "rnd_0x640094b3": "0x640094b38fc35623c95d432b8c9acc6c2784cbbb",
+  "rnd_0x6ca62b30": "0x6ca62b30aa460029bc99d624680a53c738134b74",
+  "rnd_0x6e8d817d": "0x6e8d817d50e7838e759873e1914d059c3ac03a3d",
+  "rnd_0x7875b62d": "0x7875b62d93522284742de2bd49c2729ac477e0ef",
+  "rnd_0x787f413f": "0x787f413f3499d6855f04188d2741fa9af43ed40c",
+  "rnd_0x81e446ea": "0x81e446eaea53ef95ad053d2db72e5971a6db743e",
+  "rnd_0x90789a4b": "0x90789a4b12fb64371e9c33ebbc65c0c02233f1d7",
+  "rnd_0x90b32417": "0x90b32417bc3847f32c04b1bbbad8ac7312ed4998",
+  "rnd_0xa750f5b7": "0xa750f5b7dafe7ffc9107ecf345b792a1c6c30d0f",
+  "rnd_0xb227e08c": "0xb227e08c8f0ab8a48b0a53bebfe79824099c7553",
+  "rnd_0xc11c4598": "0xc11c4598ddbc9a7405f2c425f65a9634d1a6533d",
+  "rnd_0xc46e1b17": "0xc46e1b1753ef0adf35483e042cecc0b743679ed8",
+  "rnd_0xd6280c12": "0xd6280c12247e5ca01e17f1097f25384e6ac7a698",
+  "rnd_0xdbe8f1f0": "0xdbe8f1f08120ef7996df79ae1e6ef35887b61141",
+  "rnd_0xdfae74e9": "0xdfae74e98792d986aa36484de45b99441fa7155e",
+  "rnd_0xf915728b": "0xf915728ba9dcb35ad3c909c3d6fe2d75eecf0c01",
+  "rnd_0xfc436daf": "0xfc436dafe2e24e0db786f538dfa528dbc9aa1c86"
+ }
+}

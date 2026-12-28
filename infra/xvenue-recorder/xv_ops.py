@@ -13,7 +13,7 @@
               complete=false). Fails closed: Drive ping or any list error raises and alerts.
   check also watches each watchlist group per venue (fresh data within a limit set by tier and market count; before
               alerting it probes the venue's last trade on the group's busiest markets, so a quiet group is not a fault),
-              plus the gaps and copybot daemons. A problem that persists 4+ min writes state/incident.json and starts
+              plus the gaps, copybot, copypaper and chainwatch daemons. A problem that persists 4+ min writes state/incident.json and starts
               xvenue-autofix.service.
   problems    print current problems.   probe [group]   watch rows (with venue trade probes for one group).
   snooze <watch key> <hours>   mute one watch key, max 12 h."""
@@ -426,7 +426,8 @@ def problems(now, st):
             probs[k] = msg + f". {site} itself had a trade {(now - max(ok)) / 60000:.0f} min ago, so the recorder is missing data"
         else:
             log(f"{k}: quiet, no venue trade since last data")
-    for name, label in (("gaps", "Price-gap scanner"), ("copybot", "Copied-wallet trade watcher")):
+    for name, label in (("gaps", "Price-gap scanner"), ("copybot", "Copied-wallet trade watcher"),
+                        ("copypaper", "Copy paper test"), ("chainwatch", "Chain fill listener")):
         if now - (read_json(STATE / f"{name}.json", {}).get("ts_ms") or 0) > 300_000:
             probs[f"{name}:down"] = f"{label} is not running (no check-in for 5+ min)"
     cb = read_json(STATE / "copybot.json", {})
@@ -436,6 +437,10 @@ def problems(now, st):
                                     f"wallets for 5+ min: {', '.join(bad)}")
     if (cb.get("lag_s") or 0) > 60:
         probs["copybot:late"] = f"Copied-wallet trades arrive {cb['lag_s']:.0f} seconds late (normal is about 10)"
+    cw = read_json(STATE / "chainwatch.json", {})
+    if (cw.get("lag_s") or 0) > 20:
+        probs["chainwatch:late"] = (f"Chain fill listener sees fills {cw['lag_s']:.0f} seconds after their block "
+                                    "(normal is about 3)")
     return probs
 
 

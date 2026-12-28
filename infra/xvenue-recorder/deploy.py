@@ -26,10 +26,11 @@ FOLDER_ID = "pm-xvenue-l2"
 DELL_PATH = CC / "Personal/PolyMarket_Bot/_DataMetricPulls/l2_history/xvenue"
 READ_KEY_ID = "30aa072b-a071-4ccd-a827-2b19e2b37c02"
 FILES = ["xv_common.py", "xv_discover.py", "xv_recorder.py", "xv_ops.py", "match_v2.py", "xv_watch.py", "xv_gaps.py",
-         "xv_copybot.py", "xv_autofix.py"]
+         "xv_copybot.py", "xv_autofix.py",
+         "xv_copypaper.py", "random_arm_wallets.json", "xv_chainwatch.py"]
 PKGS = "pyarrow duckdb websockets cryptography orjson numpy scipy scikit-learn google-auth google-api-python-client certifi"
 INSTANCES = ["kalshi", "poly0", "poly1", "poly2", "poly3"]
-DAEMONS = ["xvenue-gaps.service", "xvenue-copybot.service"]
+DAEMONS = ["xvenue-gaps.service", "xvenue-copybot.service", "xvenue-copypaper.service", "xvenue-chainwatch.service"]
 RETAIN_GB = os.environ.get("XV_RETAIN_GB", "60")
 DRIVE_ID = "0AKNFhtsCTTZMUk9PVA"
 DRIVE_SA = "/home/openclaw/.config/xvenue/drive-sa.json"
@@ -123,6 +124,10 @@ UNIT_FILES = {
     "xvenue-gaps.service": daemon("Cross-venue Tier 1 price-gap scanner (read-only pings, no orders)", "xv_gaps.py",
                                   "xvenue-gaps"),
     "xvenue-copybot.service": daemon("Copybot wallet fill + book recorder (read-only)", "xv_copybot.py", "xvenue-copybot"),
+    "xvenue-copypaper.service": daemon("Copybot forward paper test (simulation only, no orders, no keys)", "xv_copypaper.py",
+                                       "xvenue-copypaper"),
+    "xvenue-chainwatch.service": daemon("Copybot chain fill listener (read-only public node, no keys)", "xv_chainwatch.py",
+                                        "xvenue-chainwatch"),
     "xvenue-autofix.service": oneshot("xvenue guarded auto-fix agent (restarts + diagnosis, no code edits)",
                                       "xv_autofix.py", "2G", "xvenue-autofix", "45min"),
     "xvenue-autofix-drill.service": oneshot("xvenue auto-fix guard canary drill", "xv_autofix.py --drill", "2G",

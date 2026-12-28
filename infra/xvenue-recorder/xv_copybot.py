@@ -1,5 +1,5 @@
 """Copybot wallet fill recorder (HP). Read-only: public Polymarket Data API and CLOB books, never places an order.
-Every 10 s pull the new trades of each wallet in xv_watch.WALLETS, maker and taker fills both (taker_only=false; the
+Every 10 s pull the new trades of each wallet in xv_watch.WALLETS plus random_arm_wallets.json, maker and taker fills both (taker_only=false; the
 API default hides maker fills). Each wallet has a moving start time, so every poll is a new URL: an unchanged URL is
 served from a CDN copy up to 5 min old. The start also stays OVERLAP_S behind the last good poll, so a fill the API
 publishes late, or an outage of ours, is caught up instead of lost. A wallet seen for the first time starts at now.
@@ -16,10 +16,13 @@ import statistics
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from xv_common import DATA, STATE, get_json, log, now_ms, read_json, write_json
 from xv_watch import WALLETS, wallet_trades
 
+RANDOM = read_json(Path(__file__).with_name("random_arm_wallets.json"))["wallets"]
+WALLETS = {**WALLETS, **{n: a for n, a in RANDOM.items() if a not in WALLETS.values()}}
 CLOB = "https://clob.polymarket.com"
 OUT = DATA / "copybot"
 SEEN = STATE / "copybot_seen.json"
@@ -98,7 +101,7 @@ def main():
     st = st if isinstance(st, dict) else {}
     seen, fail, polled = st.get("seen") or {}, dict.fromkeys(WALLETS, 0), dict.fromkeys(WALLETS, 0)
     start = {n: (st.get("start") or {}).get(n) or int(time.time()) for n in WALLETS}
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(16) as pool:
         while True:
             t0 = time.time()
             for name, got in zip(WALLETS, pool.map(attempt, WALLETS, [start[n] for n in WALLETS])):

@@ -37,8 +37,8 @@ SECRET_ENVS = ("TELEGRAM_BOT_TOKEN", "SLACK_BOT_TOKEN", "RECORDER_TOKEN", "KALSH
 PATTERNS = [r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)", r"sk-ant-[\w-]{10,}",
             r"xox[abpr]-[\w-]{10,}", r"\b\d{8,11}:[\w-]{30,}\b", r'"private_key"\s*:\s*"[^"]*"']
 KEEP_ENV = ("HOME", "PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "LANG", "XV_APP", "XV_DATA")
-UNITS = ("xvenue-recorder@kalshi, xvenue-recorder@poly0..poly3 (websocket recorders), xvenue-gaps and xvenue-copybot "
-         "(daemons), timers xvenue-discover-hourly (:02), xvenue-merge-hourly (:08), xvenue-check-5min, "
+UNITS = ("xvenue-recorder@kalshi, xvenue-recorder@poly0..poly3 (websocket recorders), xvenue-gaps, xvenue-copybot, "
+         "xvenue-copypaper and xvenue-chainwatch (daemons), timers xvenue-discover-hourly (:02), xvenue-merge-hourly (:08), xvenue-check-5min, "
          "xvenue-offload (09:40/15:40/21:40 UTC)")
 
 
