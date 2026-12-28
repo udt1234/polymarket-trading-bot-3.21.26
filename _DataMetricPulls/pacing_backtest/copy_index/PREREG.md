@@ -149,3 +149,8 @@ D18 (gate report wording, written 2026-12-28T20:28Z UTC, AFTER the gate report a
 2. Events for gate term (c) (D14.9). A position whose ledger event equals its condition_id has no event_slug and does not count toward the 100. It stays in ROI, in the 375 count and in the bootstrap, where it is its own cluster. The report prints how many positions fell back.
 3. Named wallet arms (D16.4). Arm means the wallet arms index20, strict3 and random20. coinflip gets no named line.
 4. One-wallet sentence (D16.5). The sentence "PASS depends on one wallet" also prints beside a PASS when the top-removed (a) bound cannot be computed.
+
+D19 (scope of D14.8 for the daily Slack summary, written 2026-12-28T20:35Z UTC, AFTER the re-audit of commit ab80735 (PASS, audits/copy_paper_report_2026-12-28.md) and BEFORE any arm has a settled counted position. HP ledgers at 2026-12-28T20:34Z: index20 and random20 each hold one settled_unfilled order, coinflip one settled row with counted=false, and no arm has a settled counted position. D19 states the scope of D14.8. It changes no engine rule and no threshold.
+1. D14.8 governs the gate report and the settled count in the daily Slack summary. Both come from ledger rows deduped on id.
+2. The other daily Slack numbers (signals, orders, fills, dust, fill rate, markouts) come from engine state counters. They are engine health numbers. No gate, ROI, adverse selection or D16 claim quotes them.
+3. A number quoted as a result of this test comes from xv_copyreport.py run on the ledgers, with its provenance header.
