@@ -146,7 +146,7 @@ def reconcile_open_orders() -> int:
     from api.dependencies import get_supabase
     from api.services import clob
     sb = get_supabase()
-    res = (sb.table("orders").select("clob_order_id,status,size")
+    res = (sb.table("orders").select("clob_order_id,status,size,metadata")
            .eq("post_only", True).neq("executor", "paper")
            .in_("status", ["submitted", "open", "partially_filled", "filled"])
            .not_.is_("clob_order_id", "null").execute())
@@ -163,15 +163,33 @@ def reconcile_open_orders() -> int:
                 continue
             if oid in open_ids:
                 continue
-            # Not on the book anymore: filled, cancelled, or expired.
-            order = clob.get_order(oid) or {}
+            # Not on the book anymore: filled, cancelled, or expired (GTD).
+            expired = _past_expiry(row)
+            try:
+                order = clob.get_order(oid) or {}
+            except Exception:
+                if not expired:
+                    raise
+                order = {}  # past GTD expiry and gone from the CLOB
             status = (order.get("status") or "").upper()
             matched = float(order.get("size_matched") or 0)
-            if status == "CANCELED" and matched == 0:
+            dead = status in _DEAD_ORDER_STATUS or (expired and status != "LIVE")
+            if matched > 0:
+                # a dead order matched all it ever will: its remainder expired
+                done = dead or matched >= float(row["size"])
+                advanced += order_state.advance(oid, "filled" if done else "partially_filled",
+                                                size_filled=matched)
+            elif dead:
                 advanced += order_state.advance(oid, "cancelled")
-            elif matched > 0:
-                new = "filled" if matched >= float(row["size"]) else "partially_filled"
-                advanced += order_state.advance(oid, new, size_filled=matched)
         except Exception:
             log.exception("reconcile failed for %s", oid)
     return advanced
+
+
+_DEAD_ORDER_STATUS = {"CANCELED", "CANCELLED", "EXPIRED", "INVALID"}
+EXPIRY_GRACE_S = 60
+
+
+def _past_expiry(row: dict) -> bool:
+    exp = (row.get("metadata") or {}).get("expires_at")
+    return exp is not None and time.time() > float(exp) + EXPIRY_GRACE_S

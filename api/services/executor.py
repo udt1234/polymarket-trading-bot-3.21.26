@@ -19,6 +19,8 @@ from api.dependencies import get_supabase
 from api.services import position_manager
 from api.services.risk_manager import Signal
 
+_seen_leader_fills: set[tuple[str, int]] = set()
+
 log = logging.getLogger(__name__)
 
 
@@ -45,13 +47,44 @@ class LiveExecutor:
                 "LiveExecutor refused: dual live guard not satisfied "
                 f"(environment={s.environment}, paper_mode={s.paper_mode}, "
                 f"allow_live_trading={s.allow_live_trading})")
-        from api.services.clob import get_clob_client
-        get_clob_client()  # raises when credentials are missing
+        from api.services import clob
+        clob.get_clob_client()  # raises when credentials or wallet are missing
+        clob.verify_wallet_funded()  # raises on $0 collateral (wrong wallet)
 
     def execute(self, signal: Signal) -> dict:
         from api.services import clob, order_state
-        resp = clob.place_post_only(signal.token_id, signal.side, signal.price,
-                                    signal.size)
+        from api.services.heartbeat import heartbeat_daemon
+        # armed on the first real order, so building a LiveExecutor (guard
+        # checks, acceptance scripts) never arms the key's cancel-all
+        heartbeat_daemon.start()
+        if not heartbeat_daemon.healthy():
+            # exchange cancels everything ~10s after the last accepted beat
+            return {"status": "rejected", "reason": "order heartbeat unhealthy"}
+        leader_tx = signal.metadata.get("leader_tx_hash")
+        key = None
+        if leader_tx is not None:
+            log_index = signal.metadata.get("log_index")
+            if log_index is None:
+                return {"status": "rejected", "reason": "leader log index missing"}
+            key = (str(leader_tx), int(log_index))
+            if key in _seen_leader_fills:
+                return {"status": "rejected", "reason": "duplicate leader fill"}
+        is_exit = signal.side == "SELL" or signal.is_exit
+        try:
+            fee_bps = clob.get_fee_rate_bps(signal.token_id)
+        except Exception as e:
+            if not is_exit:
+                return {"status": "rejected", "reason": f"fee rate unreadable: {e}"}
+            fee_bps = None  # an exit must never be blocked by a fee lookup
+        if key is not None:
+            _seen_leader_fills.add(key)
+        try:
+            resp = clob.place_post_only(signal.token_id, signal.side, signal.price,
+                                        signal.size,
+                                        expires_in_s=get_settings().default_interval)
+        except Exception as e:
+            log.exception("order POST failed for %s", signal.token_id)
+            return {"status": "rejected", "reason": f"post failed: {e}"}
         oid = (resp or {}).get("orderID")
         if not oid:
             return {"status": "rejected", "reason": str(resp)}
@@ -59,7 +92,10 @@ class LiveExecutor:
             module_id=signal.module_id, market_id=signal.market_id,
             bracket=signal.bracket, side=signal.side, price=signal.price,
             size=signal.size, token_id=signal.token_id, clob_order_id=oid,
-            executor=self.name, metadata=signal.metadata)
+            executor=self.name, order_type="GTD",
+            metadata={**signal.metadata, "fee_rate_bps": fee_bps,
+                      "auction_slug": signal.auction_slug,
+                      "expires_at": resp.get("expiration")})
         # Submitted != filled (B1). fills.py moves it forward.
         return {"status": "submitted", "clob_order_id": oid}
 
@@ -76,7 +112,7 @@ class PaperExecutor:
             "executor": "paper", "token_id": signal.token_id,
             "post_only": True, "order_type": "GTC",
             "clob_order_id": f"paper-{uuid.uuid4()}",
-            "metadata": signal.metadata,
+            "metadata": {**signal.metadata, "auction_slug": signal.auction_slug},
         }
         sb.table("orders").insert(row).execute()
         log.info("PAPER rest %s %s %.4f x %.0f (%s)", signal.side, signal.bracket,
@@ -133,7 +169,8 @@ class PaperExecutor:
                 position_manager.apply_buy_fill(
                     module_id=o.get("module_id"), market_id=o.get("market_id") or "",
                     bracket=o.get("bracket") or "", token_id=o.get("token_id") or "",
-                    price=price, size=chunk)
+                    price=price, size=chunk,
+                    auction_slug=(o.get("metadata") or {}).get("auction_slug") or "")
             else:
                 pos_id = (o.get("metadata") or {}).get("position_id")
                 if pos_id:

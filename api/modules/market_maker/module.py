@@ -9,7 +9,6 @@ from api.modules.market_maker import data
 from api.modules.market_maker.module_config import (get_module_config,
                                                     save_module_config)
 from api.modules.shared import market_making
-from api.modules.shared.config_store import module_bankroll
 from api.services.clob import snap_price
 from api.services.position_manager import open_positions
 from api.services.risk_manager import Signal
@@ -42,7 +41,9 @@ class Module(BaseModule):
         universe = data.get_universe(cfg)
         if not universe:
             return []
-        bankroll = module_bankroll(module_id)
+        # No budget lookup here: it was unused and a missing budget raised before
+        # the inventory SELLs below. BUY quotes still fail closed on the budget in
+        # risk_manager.check().
         # our current inventory per token (to skew + to know if we can offer)
         held = {p.get("token_id"): p for p in open_positions(module_id)}
         half = cfg["half_spread_cents"] * C
