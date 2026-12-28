@@ -8,6 +8,7 @@ import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import xv_copyreport
 from xv_common import DATA, STATE, get_json, log, read_json, slack, write_json
 from xv_watch import WALLETS
 
@@ -692,6 +693,10 @@ class Engine:
             n = len(self.arms["random20"] & self.arms["index20"])
             lines.append(f"random20 is one random draw that shares {n} wallets with index20: a labeled comparison, "
                          "not a significance test.")
+        try:
+            lines += xv_copyreport.summary_lines(self.paper, self.arms, self.clock())
+        except Exception as e:
+            self.error("summary concentration", e)
         return "\n".join(lines)
 
     def summary(self):
