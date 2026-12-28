@@ -107,9 +107,9 @@ def validate_order(price: float, size: float, tick: float = DEFAULT_TICK) -> tup
 
 
 def _with_backoff(fn, *args, attempts: int = 4, **kwargs):
-    """Retry READS only (GET) with exponential backoff (0.5/1/2s). HTTP 425
-    (matching-engine restart) and 5xx are retryable. Never wrap an order POST
-    or a cancel: a retry can double an order or repeat a state change."""
+    """Retry reads and cancels with exponential backoff (0.5/1/2s). HTTP 425
+    (matching-engine restart) and 5xx are retryable. A cancel is idempotent, so a
+    retry is safe. Never wrap an order POST: a retry can place the order twice."""
     delay = 0.5
     for i in range(attempts):
         try:
@@ -149,11 +149,13 @@ def place_post_only(token_id: str, side: str, price: float, size: float,
     {'orderID', 'success', ...}. The response is an ACK, not a fill (B1).
     Zero automatic retries: a retried POST can place the order twice."""
     price, size = validate_order(price, size, tick)
+    expiration = _gtd_expiration(expires_in_s)
     resp = get_clob_client().place_limit_order(
         token_id=token_id, price=price, size=size, side=side.upper(),
-        post_only=True, expiration=_gtd_expiration(expires_in_s))
+        post_only=True, expiration=expiration)
     out = _dump(resp)
     out.setdefault("orderID", getattr(resp, "order_id", None))
+    out["expiration"] = expiration
     log.info("post_only %s %s %.4f x %.0f -> %s", side, token_id[:16], price, size,
              out.get("orderID"))
     return out

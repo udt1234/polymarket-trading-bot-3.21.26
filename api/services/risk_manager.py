@@ -108,15 +108,19 @@ def _module_exposure(sb, module_id: str) -> float:
 
 
 def _correlated_exposure(sb, market_id: str, auction_slug: str) -> float:
-    """Open + resting-BUY notional in one correlated bucket: every bracket of one
-    auction shares a condition_id (market_id). positions carry no slug, so they
-    match on market_id only; orders match on market_id or metadata.auction_slug.
+    """Open + resting-BUY notional in one correlated bucket: one auction (event).
+    Each bracket of a negRisk auction has its OWN condition_id (market_id), so
+    the bucket is keyed on auction_slug; market_id still matches rows written
+    before positions carried a slug (migration 024). Positions match on
+    market_id or auction_slug, orders on market_id or metadata.auction_slug.
     Raises on DB error -> caller fails closed."""
     total = 0.0
-    pos = (sb.table("positions").select("market_id,size,avg_price")
-           .in_("status", ["open", "closing"]).eq("market_id", market_id).execute().data) or []
+    pos = (sb.table("positions").select("market_id,size,avg_price,auction_slug")
+           .in_("status", ["open", "closing"]).execute().data) or []
     for r in pos:
-        total += float(r.get("size") or 0) * float(r.get("avg_price") or 0)
+        if r.get("market_id") == market_id or (
+                auction_slug and r.get("auction_slug") == auction_slug):
+            total += float(r.get("size") or 0) * float(r.get("avg_price") or 0)
     orders = (sb.table("orders").select("market_id,size,price,metadata")
               .eq("side", "BUY")
               .in_("status", ["submitted", "open", "partially_filled"]).execute().data) or []
@@ -207,8 +211,9 @@ def check(signal: Signal, breaker_tripped: bool = False) -> RiskVerdict:
             return RiskVerdict(False, "single_market_cap")
         # Correlated-bucket cap: all brackets of ONE auction are perfectly
         # correlated (exactly one wins), so exposure is bounded per auction and
-        # tighter than the whole portfolio. Keyed on market_id, which positions
-        # carry; a slug-only key matched no positions and never capped anything.
+        # tighter than the whole portfolio. Keyed on auction_slug: each bracket
+        # has its own market_id, so a market_id key only repeated the
+        # single-market cap and never summed sibling brackets.
         corr_now = _correlated_exposure(sb, signal.market_id, signal.auction_slug)
         if signal.notional + corr_now > s.max_correlated_exposure * s.bankroll:
             return RiskVerdict(False, "correlated_cap")

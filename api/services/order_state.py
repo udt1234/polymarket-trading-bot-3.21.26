@@ -100,7 +100,8 @@ def _apply_position_effects(sb, order_row_id: str) -> None:
             position_manager.apply_buy_fill(
                 module_id=o.get("module_id"), market_id=o.get("market_id") or "",
                 bracket=o.get("bracket") or "", token_id=o.get("token_id") or "",
-                price=price, size=size)
+                price=price, size=size,
+                auction_slug=(o.get("metadata") or {}).get("auction_slug") or "")
         else:
             pos_id = (o.get("metadata") or {}).get("position_id")
             if pos_id:

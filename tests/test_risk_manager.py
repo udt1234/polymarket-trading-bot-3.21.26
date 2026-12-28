@@ -86,6 +86,21 @@ def test_correlated_cap_counts_resting_order_tagged_with_auction_slug(gate):
     assert (v.approved, v.reason) == (False, "correlated_cap")
 
 
+def test_correlated_cap_counts_sibling_bracket_position_by_slug(gate):
+    # sibling bracket of the same auction: own condition_id, same slug
+    gate({"positions": [{"market_id": "cond2", "auction_slug": "s1", "status": "open",
+                          "size": 200, "avg_price": 1.0, "module_id": "m2"}]}, budget=10_000)
+    v = risk_manager.check(signal(price=0.5, size=300, auction_slug="s1"))
+    assert (v.approved, v.reason) == (False, "correlated_cap")
+
+
+def test_correlated_cap_ignores_position_in_other_auction(gate):
+    gate({"positions": [{"market_id": "cond2", "auction_slug": "s2", "status": "open",
+                          "size": 200, "avg_price": 1.0, "module_id": "m2"}]}, budget=10_000)
+    v = risk_manager.check(signal(price=0.5, size=300, auction_slug="s1"))
+    assert v.reason != "correlated_cap"
+
+
 def test_missing_market_id_rejected(gate):
     gate()
     v = risk_manager.check(signal(market_id=""))

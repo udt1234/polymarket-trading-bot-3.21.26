@@ -38,6 +38,12 @@ class Engine:
         # engine status, signals, fills, P&L, open positions and active modules,
         # so this was a second and third near-duplicate message every day
         # (Sir, 2026-09-11: "I get too many alerts").
+        # Live order lifecycle: GTD quotes expire on the exchange, and only this
+        # sweep moves an expired or filled live order out of 'submitted'. It reads
+        # live rows only, so in paper mode it is one empty query a minute.
+        from api.services.fills import reconcile_open_orders
+        self._scheduler.add_job(reconcile_open_orders, "interval", seconds=60,
+                                id="live-order-reconcile")
         from api.services.resolution import run_resolution_sweep
         self._scheduler.add_job(run_resolution_sweep, "interval", minutes=30,
                                 id="resolution-sweep")

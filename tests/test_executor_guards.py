@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +27,7 @@ def live(monkeypatch):
 
     def place(token_id, side, price, size, **kw):
         calls["place"].append(kw)
-        return {"orderID": "0x1"}
+        return {"orderID": "0x1", "expiration": 1_900_000_000}
     monkeypatch.setattr(clob, "place_post_only", place)
     monkeypatch.setattr(order_state, "record_submitted",
                         lambda **kw: calls["recorded"].append(kw))
@@ -63,3 +64,34 @@ def test_fee_rate_recorded_and_order_is_gtd(live):
     ex.execute(make_signal())
     assert calls["place"][0]["expires_in_s"] == 300
     assert calls["recorded"][0]["metadata"]["fee_rate_bps"] == 25
+
+
+def test_fee_read_failure_does_not_block_exit(live, monkeypatch):
+    ex, calls = live
+
+    def no_fee(token):
+        raise RuntimeError("404 fee rate not found")
+    monkeypatch.setattr(clob, "get_fee_rate_bps", no_fee)
+    out = ex.execute(replace(make_signal(), side="SELL", is_exit=True))
+    assert out["status"] == "submitted"
+    assert calls["recorded"][0]["metadata"]["fee_rate_bps"] is None
+
+
+def test_post_exception_returns_rejected(live, monkeypatch):
+    ex, calls = live
+
+    def boom(*a, **kw):
+        raise RuntimeError("503 matching engine")
+    monkeypatch.setattr(clob, "place_post_only", boom)
+    out = ex.execute(make_signal())
+    assert out["status"] == "rejected" and "post failed" in out["reason"]
+    assert calls["recorded"] == []
+
+
+def test_live_row_recorded_as_gtd_with_slug_and_expiry(live):
+    ex, calls = live
+    ex.execute(make_signal())
+    rec = calls["recorded"][0]
+    assert rec["order_type"] == "GTD"
+    assert rec["metadata"]["auction_slug"] == "s1"
+    assert rec["metadata"]["expires_at"] == 1_900_000_000
