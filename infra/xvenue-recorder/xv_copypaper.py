@@ -173,6 +173,7 @@ class Engine:
         self.seen, self.q, self.inv = st.get("seen", {}), st.get("quotes", {}), st.get("inv", {})
         self.stats, self.wstat, self.bench = st.get("stats", {}), st.get("wstat", {}), st.get("bench", {})
         self.summary_day, self.slack_log = st.get("summary_day"), st.get("slack", {})
+        self.seed_t = st.get("seed_t", 0)
         self.errors, self.dirty = st.get("errors", 0), True
 
     def error(self, where, e):
@@ -226,8 +227,8 @@ class Engine:
     def tail(self):
         files = sorted((self.data / "fills").glob("*.jsonl"))[-2:]
         if self.offsets is None:
-            self.offsets = {p.stem: p.stat().st_size for p in files}
             self.seed_inventory()
+            self.offsets = {p.stem: p.stat().st_size for p in files}
             return []
         rows = []
         for p in files:
@@ -245,27 +246,32 @@ class Engine:
                     self.seen[x["key"]] = self.clock()
                     x.update(price=float(x["price"]), size=float(x["size"]), timestamp=int(x["timestamp"]),
                              token_id=str(x["token_id"]), proxy_wallet=x["proxy_wallet"].lower())
-                    rows.append(x)
+                    if x["timestamp"] >= self.seed_t:
+                        rows.append(x)
                 except (ValueError, KeyError, TypeError, AttributeError) as e:
                     self.error("tail", e)
         self.offsets = {p.stem: self.offsets[p.stem] for p in files}
         return rows
 
+    def positions(self, wallet):
+        out, cur = [], ""
+        for _ in range(50):
+            d = self.fetch(f"{DATA_API}/positions?user={wallet}&limit=1000" + (f"&cursor={cur}" if cur else ""),
+                           tries=3, timeout=20)
+            out += d["data"]
+            cur = d["pagination"].get("next_cursor")
+            if not cur:
+                return out
+        raise RuntimeError(f"over 50 pages of positions for {wallet}")
+
     def seed_inventory(self):
-        rows, keys = [], set()
-        for p in sorted((self.data / "fills").glob("*.jsonl")):
-            for line in p.read_bytes().splitlines():
-                try:
-                    x = json.loads(line)
-                    if x["key"] in keys:
-                        continue
-                    keys.add(x["key"])
-                    rows.append({"proxy_wallet": x["proxy_wallet"].lower(), "token_id": str(x["token_id"]),
-                                 "side": x["side"], "size": float(x["size"]), "timestamp": int(x["timestamp"])})
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    continue
-        self.leader_inventory(sorted(rows, key=lambda x: x["timestamp"]))
-        log(f"copypaper seeded leader inventory from {len(rows)} recorded fills, {len(self.inv)} positions")
+        t, wallets = self.clock(), sorted(set().union(*self.arms.values()))
+        got = [f.result() for f in [self.pool.submit(self.positions, w) for w in wallets]]
+        self.inv = {f"{w}|{x['token_id']}": [float(x["current_size"]), t] for w, rows in zip(wallets, got)
+                    for x in rows if x.get("status") == "OPEN" and float(x["current_size"]) > 0}
+        self.seed_t = t
+        self.append("run_meta.jsonl", {"t": t, "seed_t": t, "wallets": len(wallets), "positions": len(self.inv)})
+        log(f"copypaper seeded leader inventory from open positions of {len(wallets)} wallets: {len(self.inv)} positions")
 
     def open_shares(self, q):
         return (q["size"] if q["status"] == "resting" else q["filled"]) - q["exited"]
@@ -416,6 +422,8 @@ class Engine:
             return self.skip(arm, x, "below_min_size", shadow)
         if self.resting("entry", arm, shadow, x["token_id"]):
             return self.skip(arm, x, "duplicate_resting", shadow)
+        if any(q["token"] != x["token_id"] for q in self.holds(arm=arm, shadow=shadow, cid=x["condition_id"])):
+            return self.skip(arm, x, "netting", shadow)
         ids = {"wallet": x["proxy_wallet"], "cid": x["condition_id"], "event": x.get("event_slug") or x["condition_id"]}
         for field, cap in CAPS:
             if self.exposure(arm, shadow, field, ids[field]) + size * b > cap + EPS:
@@ -677,7 +685,10 @@ class Engine:
                          f"fill rate {rate}, settled {s['settled']} of {TARGET_N} needed, 1h touch markout on fills {mark} "
                          f"(n={s['m1h_n']}), 1h from post on all orders {post} (n={s['p1h_n']}), "
                          f"benched wallets {sum(k.startswith(arm + '|') for k in self.bench)}")
-        lines.append("random20 is one random draw: a labeled comparison, not a significance test.")
+        if "random20" in self.arms and "index20" in self.arms:
+            n = len(self.arms["random20"] & self.arms["index20"])
+            lines.append(f"random20 is one random draw that shares {n} wallets with index20: a labeled comparison, "
+                         "not a significance test.")
         return "\n".join(lines)
 
     def summary(self):
@@ -704,7 +715,8 @@ class Engine:
         write_json(self.state / "copypaper_state.json",
                    {"offsets": self.offsets, "seen": self.seen, "quotes": self.q, "inv": self.inv, "stats": self.stats,
                     "wstat": self.wstat,
-                    "bench": self.bench, "summary_day": self.summary_day, "slack": self.slack_log, "errors": self.errors})
+                    "bench": self.bench, "summary_day": self.summary_day, "slack": self.slack_log, "errors": self.errors,
+                    "seed_t": self.seed_t})
         total = {k: sum(self.stat(a, False)[k] for a in self.arms) for k in ("signals", "orders", "fills")}
         write_json(self.state / "copypaper.json",
                    {"ts_ms": int(now * 1000), **total, "settled": {a: self.stat(a, False)["settled"] for a in self.arms},
@@ -725,8 +737,20 @@ class Engine:
         self.save()
 
 
+def run_meta(engine):
+    engine.append("run_meta.jsonl", {
+        "t": engine.clock(), "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "arms": {a: sorted(w) for a, w in engine.arms.items()}, "seed_t": engine.seed_t,
+        "resumed": engine.offsets is not None,
+        "params": {"max_age_s": MAX_AGE_S, "min_to_end_s": MIN_TO_END_S, "band": BAND, "chase": CHASE, "usd": USD,
+                   "caps": dict(CAPS), "ttl_s": TTL_S, "min_rest_s": MIN_REST_S, "final_s": FINAL_S,
+                   "give_up_s": GIVE_UP_S, "queue_share": QUEUE_SHARE, "bench_n": BENCH_N, "target_n": TARGET_N,
+                   "min_fill_usd": MIN_FILL_USD, "add_sh": ADD_SH}})
+
+
 def main():
     engine = Engine()
+    run_meta(engine)
     log("copypaper start " + " ".join(f"{a}={len(w)}" for a, w in engine.arms.items()))
     while True:
         try:

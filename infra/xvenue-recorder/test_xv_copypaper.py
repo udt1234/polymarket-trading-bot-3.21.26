@@ -29,6 +29,7 @@ class World:
         self.t = T0
         self.bid, self.ask = 0.40, 0.43
         self.trades = []
+        self.positions = {}
         self.market = {"conditionId": "c1", "acceptingOrders": True, "closed": False, "feesEnabled": True,
                        "feeSchedule": {"takerOnly": True, "rate": 0.05, "rebateRate": 0.15},
                        "endDate": "2030-01-01T00:00:00Z", "clobTokenIds": '["yes", "no"]'}
@@ -47,6 +48,11 @@ class World:
                     "bids": [{"price": str(self.bid), "size": "100"}], "asks": [{"price": str(self.ask), "size": "100"}]}
         if "gamma" in url:
             return [] if self.market["closed"] and "closed=true" not in url else [self.market]
+        if "/positions?" in url:
+            got = self.positions[url.split("user=")[1].split("&")[0]]
+            if isinstance(got, Exception):
+                raise got
+            return {"data": got, "pagination": {}}
         return {"data": self.trades, "pagination": {}}
 
 
@@ -155,7 +161,6 @@ def test_post_and_game_start_cuts_expiry(tmp_path):
 
 @pytest.mark.parametrize("field,n,ids", [
     ("wallet", 20, lambda i: dict(token=f"t{i}", cid=f"c{i}", event=f"e{i}")),
-    ("cid", 3, lambda i: dict(token=f"t{i}", cid="c1", event=f"e{i}")),
     ("event", 6, lambda i: dict(token=f"t{i}", cid=f"c{i}", event="e1")),
 ])
 def test_caps(tmp_path, field, n, ids):
@@ -165,6 +170,17 @@ def test_caps(tmp_path, field, n, ids):
     e.signals([fill(w, f"k{i}", **ids(i)) for i in range(n + 1)])
     assert len(e.q) == n
     assert [r["reason"] for r in rows(e, "skips.jsonl")] == [f"cap_{field}"]
+
+
+def test_cid_cap_counts_held_copies_on_one_token(tmp_path):
+    w = World()
+    e = engine(tmp_path, w)
+    for i in range(4):
+        e.signals([fill(w, f"k{i}", event=f"e{i}")])
+        e.inv.clear()
+        for q in e.q.values():
+            q.update(status="held", filled=q["size"])
+    assert len(e.q) == 3 and [r["reason"] for r in rows(e, "skips.jsonl")] == ["cap_cid"]
 
 
 def test_one_resting_order_per_token(tmp_path):
@@ -397,22 +413,69 @@ def test_dust_fill_is_not_counted(tmp_path):
     assert rows(e, "ledger_a.jsonl")[-1]["status"] == "settled" and s["settled"] == 0 and not e.wstat
 
 
-def test_seeded_inventory_makes_buy_an_add(tmp_path):
+def test_seed_reads_open_positions_of_every_arm_wallet(tmp_path):
+    w = World()
+    r = "0x" + "ab" * 20
+    w.positions = {W: [{"token_id": "yes", "current_size": 1000, "status": "OPEN"},
+                       {"token_id": "no", "current_size": 50, "status": "REDEEMABLE"}],
+                   r: [{"token_id": "yes", "current_size": 0.5, "status": "OPEN"}]}
+    e = engine(tmp_path, w, arms={"a": {W}, "b": {r}})
+    e.offsets = None
+    assert e.tail() == [] and e.inv == {f"{W}|yes": [1000.0, T0], f"{r}|yes": [0.5, T0]}
+    assert rows(e, "run_meta.jsonl")[-1]["positions"] == 2
+    e.signals([fill(w), fill(w, "k2", wallet=r)])
+    assert [x["reason"] for x in rows(e, "skips.jsonl")] == ["leader_add"] and only(e)["arm"] == "b"
+
+
+def test_seed_failure_retries_and_never_starts_unseeded(tmp_path):
+    w = World()
+    w.positions = {W: RuntimeError("down")}
+    e = engine(tmp_path, w)
+    e.offsets = None
+    with pytest.raises(RuntimeError):
+        e.tail()
+    assert e.offsets is None and e.seed_t == 0
+    w.positions = {W: []}
+    assert e.tail() == [] and e.offsets == {} and e.seed_t == T0
+
+
+def test_rows_older_than_seed_never_signal_or_count(tmp_path):
+    w = World()
+    w.positions = {W: []}
+    e = engine(tmp_path, w)
+    e.offsets = None
+    assert e.tail() == []
+    write_fills(e, [fill(w, "pre", age=3)])
+    w.t += 10
+    write_fills(e, [fill(w, "post", age=3)])
+    assert [x["key"] for x in e.tail()] == ["post"] and "pre" in e.seen
+    e.save()
+    assert cp.read_json(e.state / "copypaper_state.json")["seed_t"] == T0
+
+
+def test_netting_skips_buy_of_opposite_token(tmp_path):
     w = World()
     e = engine(tmp_path, w)
-    write_fills(e, [{**fill(w, "old"), "size": 1000}, {**fill(w, "old"), "size": 1000}], day="20270114")
-    e.offsets = None
-    assert e.tail() == [] and e.inv[f"{W}|yes"][0] == 1000
-    e.signals([fill(w)])
-    assert not e.q and rows(e, "skips.jsonl")[-1]["reason"] == "leader_add"
+    e.signals([fill(w, "k1", token="yes")])
+    e.signals([fill(w, "k2", token="no")])
+    assert only(e)["token"] == "yes" and rows(e, "skips.jsonl")[-1]["reason"] == "netting"
+
+
+def test_summary_states_random_overlap(tmp_path):
+    w = World()
+    other = "0x" + "cd" * 20
+    e = engine(tmp_path, w, arms={"index20": {W}, "random20": {W, other}})
+    assert "shares 1 wallets with index20" in e.summary_text()
 
 
 def test_dedupe_and_offset_resume(tmp_path):
     w = World()
+    w.positions = {W: []}
     e = engine(tmp_path, w)
     e.offsets = None
     write_fills(e, [fill(w, "old")])
     assert e.tail() == []
+    w.t += 10
     write_fills(e, [fill(w, "a"), fill(w, "a")], tail='{"key": "half')
     assert [x["key"] for x in e.tail()] == ["a"]
     e.save()
