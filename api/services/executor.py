@@ -19,6 +19,8 @@ from api.dependencies import get_supabase
 from api.services import position_manager
 from api.services.risk_manager import Signal
 
+_seen_leader_fills: set[tuple[str, int]] = set()
+
 log = logging.getLogger(__name__)
 
 
@@ -58,8 +60,24 @@ class LiveExecutor:
         if not heartbeat_daemon.healthy():
             # exchange cancels everything ~10s after the last accepted beat
             return {"status": "rejected", "reason": "order heartbeat unhealthy"}
+        leader_tx = signal.metadata.get("leader_tx_hash")
+        key = None
+        if leader_tx is not None:
+            log_index = signal.metadata.get("log_index")
+            if log_index is None:
+                return {"status": "rejected", "reason": "leader log index missing"}
+            key = (str(leader_tx), int(log_index))
+            if key in _seen_leader_fills:
+                return {"status": "rejected", "reason": "duplicate leader fill"}
+        try:
+            fee_bps = clob.get_fee_rate_bps(signal.token_id)
+        except Exception as e:
+            return {"status": "rejected", "reason": f"fee rate unreadable: {e}"}
+        if key is not None:
+            _seen_leader_fills.add(key)
         resp = clob.place_post_only(signal.token_id, signal.side, signal.price,
-                                    signal.size)
+                                    signal.size,
+                                    expires_in_s=get_settings().default_interval)
         oid = (resp or {}).get("orderID")
         if not oid:
             return {"status": "rejected", "reason": str(resp)}
@@ -67,7 +85,8 @@ class LiveExecutor:
             module_id=signal.module_id, market_id=signal.market_id,
             bracket=signal.bracket, side=signal.side, price=signal.price,
             size=signal.size, token_id=signal.token_id, clob_order_id=oid,
-            executor=self.name, metadata=signal.metadata)
+            executor=self.name,
+            metadata={**signal.metadata, "fee_rate_bps": fee_bps})
         # Submitted != filled (B1). fills.py moves it forward.
         return {"status": "submitted", "clob_order_id": oid}
 
