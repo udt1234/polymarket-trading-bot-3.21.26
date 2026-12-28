@@ -62,6 +62,7 @@ class PreSignLoop:
 
     def _run(self):
         from api.services.clob import create_signed_post_only
+        from api.config import get_settings
         while not self._stop.wait(REFRESH_S):
             base = self.current_count
             if base is None:
@@ -71,8 +72,10 @@ class PreSignLoop:
                     ladder = self.build_ladder(count)
                     if not ladder:
                         continue
-                    signed = [create_signed_post_only(token_id, "BUY", price, size,
-                                                      tick=ladder.get("tick", 0.01))
+                    signed = [create_signed_post_only(
+                                  token_id, "BUY", price, size,
+                                  tick=ladder.get("tick", 0.01),
+                                  expires_in_s=get_settings().default_interval)
                               for token_id, price, size in ladder["orders"]]
                     self.pool.put(count, {"signed": signed,
                                           "condition_id": ladder["condition_id"],

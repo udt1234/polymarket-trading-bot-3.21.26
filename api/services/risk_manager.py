@@ -107,28 +107,26 @@ def _module_exposure(sb, module_id: str) -> float:
     return total
 
 
-def _correlated_exposure(sb, corr_key: str) -> float:
-    """Open + resting-BUY notional in one correlated bucket. The bucket key is the
-    auction slug when a signal carries one, else the market_id/condition_id. Since
-    every bracket of one auction shares that condition_id, matching on market_id ==
-    corr_key captures the whole correlated set for tweet markets; slug-tagged rows
-    (metadata.auction_slug) are also matched so cross-market correlated groups work.
+def _correlated_exposure(sb, market_id: str, auction_slug: str) -> float:
+    """Open + resting-BUY notional in one correlated bucket: one auction (event).
+    Each bracket of a negRisk auction has its OWN condition_id (market_id), so
+    the bucket is keyed on auction_slug; market_id still matches rows written
+    before positions carried a slug (migration 024). Positions match on
+    market_id or auction_slug, orders on market_id or metadata.auction_slug.
     Raises on DB error -> caller fails closed."""
-    if not corr_key:
-        return 0.0
     total = 0.0
-    # positions has NO metadata column - match on market_id (condition_id), which
-    # for a tweet auction already groups every bracket of that auction together.
-    pos = (sb.table("positions").select("market_id,size,avg_price")
-           .in_("status", ["open", "closing"]).eq("market_id", corr_key).execute().data) or []
+    pos = (sb.table("positions").select("market_id,size,avg_price,auction_slug")
+           .in_("status", ["open", "closing"]).execute().data) or []
     for r in pos:
-        total += float(r.get("size") or 0) * float(r.get("avg_price") or 0)
-    # orders carry metadata.auction_slug too, so match either the condition_id or slug.
+        if r.get("market_id") == market_id or (
+                auction_slug and r.get("auction_slug") == auction_slug):
+            total += float(r.get("size") or 0) * float(r.get("avg_price") or 0)
     orders = (sb.table("orders").select("market_id,size,price,metadata")
               .eq("side", "BUY")
               .in_("status", ["submitted", "open", "partially_filled"]).execute().data) or []
     for o in orders:
-        if o.get("market_id") == corr_key or (o.get("metadata") or {}).get("auction_slug") == corr_key:
+        if o.get("market_id") == market_id or (
+                auction_slug and (o.get("metadata") or {}).get("auction_slug") == auction_slug):
             total += float(o.get("size") or 0) * float(o.get("price") or 0)
     return total
 
@@ -188,6 +186,8 @@ def check(signal: Signal, breaker_tripped: bool = False) -> RiskVerdict:
     # Modules already enforce their own minimum sizing (size*price >= 1, size >= 5).
     if signal.notional < 1.0:
         return RiskVerdict(False, "stake_below_floor")
+    if not signal.market_id:
+        return RiskVerdict(False, "missing_market_id")
 
     try:
         sb = get_supabase()
@@ -209,15 +209,12 @@ def check(signal: Signal, breaker_tripped: bool = False) -> RiskVerdict:
         total, per_market = _open_exposure(sb)
         if signal.notional + per_market.get(signal.market_id, 0.0) > s.max_single_market_exposure * s.bankroll:
             return RiskVerdict(False, "single_market_cap")
-        # Correlated-bucket cap (stated non-negotiable, was declared but unenforced,
-        # risk-audit 2026-07-22). All brackets of ONE auction are perfectly
-        # correlated - exactly one wins - so exposure to a single auction (keyed by
-        # slug, falling back to market_id/condition_id) is bounded separately and
-        # tighter than the whole portfolio. For a tweet market this equals the
-        # single-market cap; it additionally bounds any strategy that could stack
-        # correlated brackets across the same underlying event.
-        corr_key = signal.auction_slug or signal.market_id
-        corr_now = _correlated_exposure(sb, corr_key)
+        # Correlated-bucket cap: all brackets of ONE auction are perfectly
+        # correlated (exactly one wins), so exposure is bounded per auction and
+        # tighter than the whole portfolio. Keyed on auction_slug: each bracket
+        # has its own market_id, so a market_id key only repeated the
+        # single-market cap and never summed sibling brackets.
+        corr_now = _correlated_exposure(sb, signal.market_id, signal.auction_slug)
         if signal.notional + corr_now > s.max_correlated_exposure * s.bankroll:
             return RiskVerdict(False, "correlated_cap")
         # Per-module budget cap: each module is bounded to its OWN modules.budget
@@ -287,12 +284,3 @@ def _book_depth_shares(token_id: str) -> float | None:
         log.exception("book depth fetch failed for %s", token_id[:16])
         return None
 
-
-def aggregate_price_ceiling_ok(existing_avg_prices: list[float], new_price: float,
-                               ceiling: float | None = None) -> bool:
-    """Sum of avg prices across all brackets held in one auction must stay
-    under the ceiling (default 0.65): exactly one bracket wins, so sum < 1
-    guarantees a winner, < 0.65 locks in edge (D4)."""
-    s = get_settings()
-    limit = ceiling if ceiling is not None else s.auction_aggregate_price_ceiling_floor
-    return (sum(existing_avg_prices) + new_price) <= limit

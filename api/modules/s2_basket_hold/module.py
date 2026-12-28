@@ -71,10 +71,15 @@ class S2BasketHoldModule(BaseModule):
                    .eq("module_id", module_id).eq("side", "BUY")
                    .in_("status", ["submitted", "open"]).execute().data) or []
         resting_brackets = {r["bracket"] for r in resting}
-        bankroll = module_bankroll(module_id)
+        # exits first: a missing budget blocks new entries, never a salvage exit
+        exits = decision.build_salvage_exits(module_id, auction, cfg, held)
+        try:
+            bankroll = module_bankroll(module_id)
+        except Exception as e:
+            log.warning("s2: %s - entries skipped, %d exit(s) only", e, len(exits))
+            return exits
         signals = decision.build_entry_signals(module_id, auction, cfg, bankroll,
-                                               held, resting_brackets)
-        signals += decision.build_salvage_exits(module_id, auction, cfg, held)
+                                               held, resting_brackets) + exits
         log.info("s2: %s count=%s -> %d signal(s)", auction["slug"],
                  auction["count"], len(signals))
         return signals

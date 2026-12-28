@@ -14,7 +14,8 @@ def _now() -> str:
 
 
 def apply_buy_fill(*, module_id: str | None, market_id: str, bracket: str,
-                   token_id: str, price: float, size: float) -> dict:
+                   token_id: str, price: float, size: float,
+                   auction_slug: str = "") -> dict:
     """Open or grow a position from a confirmed BUY fill (volume-weighted
     average price on top-ups)."""
     sb = get_supabase()
@@ -34,7 +35,7 @@ def apply_buy_fill(*, module_id: str | None, market_id: str, bracket: str,
         return row
     ins = {"module_id": module_id, "market_id": market_id, "bracket": bracket,
            "side": "BUY", "size": size, "avg_price": price, "status": "open",
-           "token_id": token_id}
+           "token_id": token_id, "auction_slug": auction_slug or None}
     return (sb.table("positions").insert(ins).execute().data or [ins])[0]
 
 

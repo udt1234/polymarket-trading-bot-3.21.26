@@ -1,0 +1,33 @@
+{
+  "run_meta_version": 1,
+  "script": "07_report.py",
+  "model_version": "ensemble-cap1.5+calibsigma.2026-07-11",
+  "git_sha": "755135d",
+  "headline": {
+    "heldout_m50_pooled_through_worst_mean_cents": -1.464,
+    "ci95_clustered": [
+      -2.1113,
+      -0.8987
+    ],
+    "n_fills": 385,
+    "n_games": 190,
+    "n_dates": 21,
+    "pass_bar": false,
+    "n_auctions": 190
+  },
+  "n_auctions": 190,
+  "trial_count": 6,
+  "scope": "maker-resting + taker-hedge cross-venue leg-in, per-venue settlement scoring (claims-pnl)",
+  "window_basis": "pre-game quoting window: first minute both venues quoted to 5 min before Polymarket gameStartTime (scheduled); game date = ET date of gameStartTime; not trade-derived",
+  "fills": "Polymarket maker post-only, zero maker fee; fill = print strictly through resting price in the quote minute (side-agnostic, complement converted 1-p, 5s min rest, on-grid prints only); TOUCH = p<=X bound; STRICT = sell-side prints only + no-cross proxy + 25% queue haircut vs 20 contracts. Kalshi hedge = TAKER in minute after fill, worst price in candle, fee ceil(round(0.07*100*P*(1-P)*100,6))/10000 (multiplier 1, series fee_type quadratic_with_maker_fees); rebate excluded",
+  "data_paths": [
+    "C:\\Users\\darwi\\OneDrive\\Desktop\\Claude Code\\Personal\\PolyMarket_Bot\\_DataMetricPulls\\canonical\\_raw_imports\\xvenue_sports\\matched_pairs.parquet",
+    "C:\\Users\\darwi\\OneDrive\\Desktop\\Claude Code\\Personal\\PolyMarket_Bot\\_DataMetricPulls\\canonical\\_raw_imports\\xvenue_sports\\kalshi_markets.parquet",
+    "C:\\Users\\darwi\\OneDrive\\Desktop\\Claude Code\\Personal\\PolyMarket_Bot\\_DataMetricPulls\\canonical\\_raw_imports\\xvenue_sports\\poly_moneyline_markets.parquet",
+    "C:\\Users\\darwi\\OneDrive\\Desktop\\Claude Code\\Personal\\PolyMarket_Bot\\_DataMetricPulls\\canonical\\_raw_imports\\xvenue_sports\\kalshi_candles",
+    "C:\\Users\\darwi\\OneDrive\\Desktop\\Claude Code\\Personal\\PolyMarket_Bot\\_DataMetricPulls\\canonical\\_raw_imports\\xvenue_sports\\poly_trades",
+    "C:\\Users\\darwi\\OneDrive\\Desktop\\Claude Code\\Personal\\PolyMarket_Bot\\.claude\\worktrees\\fix-sdk-wallet\\scripts\\xvenue\\out\\cfg_rows_ffill.parquet",
+    "C:\\Users\\darwi\\OneDrive\\Desktop\\Claude Code\\Personal\\PolyMarket_Bot\\.claude\\worktrees\\fix-sdk-wallet\\scripts\\xvenue\\out\\ledger_fills_ffill.parquet"
+  ],
+  "notes": "pipeline: scripts/xvenue 01..07; gap policy=ffill; worktree branch=fix/polymarket-sdk-wallet-safety HEAD=3ef862b; untracked/modified in scripts/xvenue: ?? scripts/xvenue/; seed bootstrap 20261207; N configs=6 (3 margins x 2 sides) x 3 fill modes; dev Oct1-Nov15, held-out Nov16-Dec6"
+}
