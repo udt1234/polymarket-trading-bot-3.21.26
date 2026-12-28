@@ -37,11 +37,17 @@
 - Dynamic bracket detection from Gamma API
 
 ## Copy Trading Module (Phase 1 — paper, 2026-05-13)
-- Mirrors whale-wallet trades polled from `data-api.polymarket.com/trades` (default 30s)
+- Mirrors whale-wallet trades polled from `data-api.polymarket.com/v2/trades` (default 30s; `/v2` lands with PR 135)
 - 4 hard caps: per-wallet exposure, per-trade size, daily-loss circuit, whale-perf gate
 - Staleness/drift gates + `(wallet_id, whale_trade_id)` dedupe; cold-start drop of stale trades
 - Wallet-scoped cost-basis (`copy_source_wallet`) for per-wallet P&L attribution
 - Tables: `copy_trade_wallets`, `copy_trade_state`, `copy_trade_log`; paper via `shadow_mode=true`
+
+## Cross-Venue Copy Paper Engine (HP Laptop, `infra/xvenue-recorder/`, 2026-12-28)
+- `xv_copypaper.py`: paper copies at the touch, 4 arms (index20, strict3, random20 frozen seed 20261222, coinflip); markout 1m/5m/1h/settlement; caps $25 signal, $500 wallet, $75 condition, $150 event; chase cap 1.5c; bench at n>=30 with negative share-weighted touch markout; leader sells mirrored pro rata from tracked leader inventory; adds skipped (leader_add); unfilled orders marked from post time and settled at P&L 0; fills under $1 counted as dust; leader inventory seeded from Data API /v2/positions OPEN rows on first start (fail closed, recorder rows before seed_t dropped); netting skip on open opposite-token shares; run_meta.jsonl logs code sha and params each start; LIVE on the HP Laptop since 2026-12-28; places no orders
+- `xv_chainwatch.py`: Polygon wss OrderFilled logs on V2 exchange, filtered by wallet topics; head lag 2.4 to 3.4 s; eth_getLogs backfill, exponential backoff; LIVE on the HP Laptop since 2026-12-28, 28 wallets
+- `xv_copybot.py`: Data API v2 recorder, 44 wallets every 10 s (about 15% of the 300 req / 10 s limit); backstop and cross-check for the chain feed
+- systemd user daemons via `deploy.py`: xvenue-copypaper, xvenue-chainwatch, xvenue-copybot (MemoryMax=512M)
 
 ## Data Sources (10 Active)
 | Source | Purpose | Modules |
@@ -97,6 +103,13 @@
 - HF token at `~/.credentials/shared.env` (`HF_TOKEN=hf_…`)
 - **Use this for**: cross-market backtesting, longer-than-3-month historical context, strategy calibration
 - **vs LuciferForge $9 SQLite**: 96× more time, 94× more trades, $0 cost
+
+## Kalshi Weather Book Recorder (added 2026-12-01, HP Laptop)
+- `infra/kalshi-weather-recorder/kalshi_weather_recorder.py`: polls Kalshi public REST every 60 s (no API key, read-only) for 8 same-station KXHIGH series (MIA, DEN, ATL, SEA, HOU, LAX, AUS, SFO), today and tomorrow, full-depth books via one batch `/markets/orderbooks` call per series plus top of book, volume and OI from `/markets`
+- Output `_DataMetricPulls/kalshi_weather_books/{SERIES}/{YYYYMMDD}.parquet` (UTC day, gzip), atomic temp + `os.replace`, dedupe on (ticker, src_ts_ms, book_hash), `_manifest.json`, corrupt files quarantined
+- Runs as openclaw systemd user service `kalshi-weather-recorder`; `kalshi-weather-stallcheck.timer` (10 min) alerts Slack AND Telegram when a day file stops growing for 30 min, logs `delivered=` to `_alerts.jsonl`
+- Syncthing folder `pm-kalshi-weather` (HP send-only, Dell receive-only); redeploy with `python infra/kalshi-weather-recorder/deploy.py`
+- Purpose: forward real-L2 data for the pre-registered Kalshi vs Polymarket weather basis test (Polymarket side = Railway `weather-recorder`)
 
 ## Frontend (9 Pages)
 Dashboard | Modules | Portfolio | Trades | Backtest | Analytics | Notes | Logs | Settings
