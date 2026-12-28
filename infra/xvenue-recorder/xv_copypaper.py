@@ -174,6 +174,8 @@ class Engine:
         self.stats, self.wstat, self.bench = st.get("stats", {}), st.get("wstat", {}), st.get("bench", {})
         self.summary_day, self.slack_log = st.get("summary_day"), st.get("slack", {})
         self.seed_t = st.get("seed_t", 0)
+        if not self.seed_t:
+            self.offsets = None
         self.errors, self.dirty = st.get("errors", 0), True
 
     def error(self, where, e):
@@ -422,7 +424,8 @@ class Engine:
             return self.skip(arm, x, "below_min_size", shadow)
         if self.resting("entry", arm, shadow, x["token_id"]):
             return self.skip(arm, x, "duplicate_resting", shadow)
-        if any(q["token"] != x["token_id"] for q in self.holds(arm=arm, shadow=shadow, cid=x["condition_id"])):
+        if any(q["token"] != x["token_id"] and self.open_shares(q) > EPS
+               for q in self.holds(arm=arm, shadow=shadow, cid=x["condition_id"])):
             return self.skip(arm, x, "netting", shadow)
         ids = {"wallet": x["proxy_wallet"], "cid": x["condition_id"], "event": x.get("event_slug") or x["condition_id"]}
         for field, cap in CAPS:

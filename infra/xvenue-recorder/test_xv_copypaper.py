@@ -461,6 +461,27 @@ def test_netting_skips_buy_of_opposite_token(tmp_path):
     assert only(e)["token"] == "yes" and rows(e, "skips.jsonl")[-1]["reason"] == "netting"
 
 
+def test_netting_ignores_fully_exited_opposite_token(tmp_path):
+    w = World()
+    e = engine(tmp_path, w)
+    e.signals([fill(w, "k1", token="yes")])
+    e.inv.clear()
+    only(e).update(status="held", filled=only(e)["size"], exited=only(e)["size"])
+    e.signals([fill(w, "k2", token="no")])
+    assert {q["token"] for q in e.q.values()} == {"yes", "no"}
+
+
+def test_old_state_without_seed_t_reseeds(tmp_path):
+    w = World()
+    w.positions = {W: []}
+    (tmp_path / "s").mkdir()
+    cp.write_json(tmp_path / "s" / "copypaper_state.json", {"offsets": {"x": 5}, "inv": {"k": [9, 1]}})
+    e = cp.Engine(data=tmp_path / "d", state=tmp_path / "s", fetch=w.fetch, clock=w.clock,
+                  send=lambda text: True, arms={"a": {W}}, pool=Now(), hot=Now())
+    assert e.offsets is None
+    assert e.tail() == [] and e.seed_t == T0 and e.inv == {}
+
+
 def test_summary_states_random_overlap(tmp_path):
     w = World()
     other = "0x" + "cd" * 20
