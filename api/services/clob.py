@@ -24,6 +24,7 @@ DEFAULT_TICK = 0.01  # standard markets; 0.001 on neg-risk (SDK re-validates)
 MIN_SHARES = 5.0
 MIN_NOTIONAL = 1.0  # dollars
 GTD_MIN_HORIZON_S = 180  # SDK: expiration must be >= 3 min out
+GTD_BUFFER_S = 30  # latency and clock-skew margin on top of the SDK floor
 
 _client = None
 _wallet_funded = False
@@ -106,8 +107,9 @@ def validate_order(price: float, size: float, tick: float = DEFAULT_TICK) -> tup
 
 
 def _with_backoff(fn, *args, attempts: int = 4, **kwargs):
-    """Retry with exponential backoff (0.5/1/2s). HTTP 425 (matching-engine
-    restart) and 5xx are retryable; anything else re-raises immediately."""
+    """Retry READS only (GET) with exponential backoff (0.5/1/2s). HTTP 425
+    (matching-engine restart) and 5xx are retryable. Never wrap an order POST
+    or a cancel: a retry can double an order or repeat a state change."""
     delay = 0.5
     for i in range(attempts):
         try:
@@ -135,20 +137,21 @@ def _dump(model) -> dict:
         return {"repr": repr(model)}
 
 
+def _gtd_expiration(lifetime_s: int) -> int:
+    """GTD expiry: at least the SDK's 3-minute floor plus a skew buffer, plus the
+    requested lifetime. Every order is GTD; none is GTC."""
+    return int(time.time()) + GTD_MIN_HORIZON_S + GTD_BUFFER_S + max(int(lifetime_s), 0)
+
+
 def place_post_only(token_id: str, side: str, price: float, size: float,
-                    tick: float = DEFAULT_TICK, expires_in_s: int | None = None) -> dict:
-    """Place a post-only limit order. side: 'BUY' | 'SELL'. expires_in_s
-    -> GTD with expiration >= now + 3 min (SDK minimum); None -> GTC.
-    Returns {'orderID', 'success', ...}. The response is an ACK, not a
-    fill (B1)."""
+                    tick: float = DEFAULT_TICK, expires_in_s: int = 0) -> dict:
+    """Place a post-only GTD limit order. side: 'BUY' | 'SELL'. Returns
+    {'orderID', 'success', ...}. The response is an ACK, not a fill (B1).
+    Zero automatic retries: a retried POST can place the order twice."""
     price, size = validate_order(price, size, tick)
-    kwargs: dict = {}
-    if expires_in_s is not None:
-        kwargs["expiration"] = int(time.time()) + max(int(expires_in_s), 0) + GTD_MIN_HORIZON_S
-    client = get_clob_client()
-    resp = _with_backoff(
-        client.place_limit_order, token_id=token_id, price=price, size=size,
-        side=side.upper(), post_only=True, **kwargs)
+    resp = get_clob_client().place_limit_order(
+        token_id=token_id, price=price, size=size, side=side.upper(),
+        post_only=True, expiration=_gtd_expiration(expires_in_s))
     out = _dump(resp)
     out.setdefault("orderID", getattr(resp, "order_id", None))
     log.info("post_only %s %s %.4f x %.0f -> %s", side, token_id[:16], price, size,
@@ -157,12 +160,12 @@ def place_post_only(token_id: str, side: str, price: float, size: float,
 
 
 def create_signed_post_only(token_id: str, side: str, price: float, size: float,
-                            tick: float = DEFAULT_TICK):
-    """Sign WITHOUT posting - the pre-sign loop's builder (E7)."""
+                            tick: float = DEFAULT_TICK, expires_in_s: int = 0):
+    """Sign WITHOUT posting - the pre-sign loop's builder (E7). GTD like place_post_only."""
     price, size = validate_order(price, size, tick)
     return get_clob_client().create_limit_order(
         token_id=token_id, price=price, size=size, side=side.upper(),
-        post_only=True)
+        post_only=True, expiration=_gtd_expiration(expires_in_s))
 
 
 def post_signed(signed_orders: list) -> list[dict]:
@@ -172,22 +175,22 @@ def post_signed(signed_orders: list) -> list[dict]:
 
 
 def cancel_order(order_id: str) -> dict:
-    return _dump(_with_backoff(get_clob_client().cancel_order, order_id=order_id))
+    return _dump(get_clob_client().cancel_order(order_id=order_id))
 
 
 def cancel_orders(order_ids: list[str]) -> dict:
-    return _dump(_with_backoff(get_clob_client().cancel_orders, order_ids=order_ids))
+    return _dump(get_clob_client().cancel_orders(order_ids=order_ids))
 
 
 def cancel_market(asset_id: str = "", market: str = "") -> dict:
     """Batch-cancel all our resting orders in one market - the hot path's
     single cancel call (E7)."""
-    return _dump(_with_backoff(get_clob_client().cancel_market_orders,
-                               market=market or None, token_id=asset_id or None))
+    return _dump(get_clob_client().cancel_market_orders(
+        market=market or None, token_id=asset_id or None))
 
 
 def cancel_all() -> dict:
-    return _dump(_with_backoff(get_clob_client().cancel_all))
+    return _dump(get_clob_client().cancel_all())
 
 
 def get_open_orders(asset_id: str | None = None) -> list[dict]:
@@ -196,6 +199,17 @@ def get_open_orders(asset_id: str | None = None) -> list[dict]:
     kwargs = {"token_id": asset_id} if asset_id else {}
     return _with_backoff(lambda: [
         _dump(o) for o in get_clob_client().list_open_orders(**kwargs).iter_items()])
+
+
+def get_fee_rate_bps(token_id: str) -> int:
+    """Per-market base fee in basis points from GET /fee-rate (Polymarket CLOB
+    docs, market-data/get-fee-rate). Raises on any failure: callers fail closed."""
+    import httpx
+    from api.services.polymarket_proxy import clob_base, proxy_headers
+    r = httpx.get(f"{clob_base()}/fee-rate", params={"token_id": token_id},
+                  headers=proxy_headers(), timeout=10)
+    r.raise_for_status()
+    return int(r.json()["base_fee"])
 
 
 def get_order(order_id: str) -> dict:
